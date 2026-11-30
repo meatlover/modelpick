@@ -475,7 +475,7 @@ func TestNoUnexpectedNulls(t *testing.T) {
 	}
 	s := all.String()
 	for _, ok := range []string{`"cap":null`, `"thinking":null`, `"scope":null`, `"resets_at":null`, `"reading_age_seconds":null`,
-		`"load_balance":null`} {
+		`"load_balance":null`, `"max_used":null`} {
 		s = strings.ReplaceAll(s, ok, "")
 	}
 	if i := strings.Index(s, "null"); i >= 0 {

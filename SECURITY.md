@@ -77,13 +77,24 @@ your browser:
 
 - it listens on `127.0.0.1` only;
 - it refuses a request whose `Host` is not `127.0.0.1:<port>` or
-  `localhost:<port>` (DNS rebinding), and a cross-origin request;
-- every request needs a random token, new for each run, which the printed URL
-  carries once and the page then keeps in an `HttpOnly`, `SameSite=Strict`
-  cookie;
+  `localhost:<port>` (DNS rebinding), and a cross-origin request. With
+  `--origin URL`, for a reverse proxy, it also accepts `Host` equal to URL's
+  host and port and `Origin` equal to URL exactly; the proxy then decides who
+  can reach the page, so keep it to trusted networks;
+- every request needs a random token, which the printed URL carries once and
+  the page then keeps in an `HttpOnly`, `SameSite=Strict` cookie (also
+  `Secure` through an `https` `--origin`). The token is long-lived: it is
+  made once and kept in `<cache>/ui-token` (`0600`), so it survives restarts
+  and upgrades. Rotate it by deleting that file and restarting the UI. A
+  `--service` instance never prints it (its output goes to a log); a reverse
+  proxy may write the `?t=<token>` link to its access log, so log `$uri`
+  rather than `$request_uri`, or turn the access log off for that host;
+- a new `modelpick ui` sends SIGTERM to another instance only when that
+  process answered the ping with the token and reported its own pid, and
+  only to that pid, never to one merely recorded in `<cache>/ui.json`;
 - responses carry `Content-Security-Policy: default-src 'self';
-  frame-ancestors 'none'`, `X-Content-Type-Options: nosniff` and
-  `Cache-Control: no-store`.
+  frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`,
+  `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 The page never shows a credential.
 

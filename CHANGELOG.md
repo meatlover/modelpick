@@ -1,6 +1,66 @@
 # Changelog
 
-## Unreleased
+## v0.7.0 — 2026-11-30
+
+### Added
+
+- A second load balancing algorithm, `"load_balance": "most_left_per_hour"`:
+  the group picks the usable member with the most quota left per hour on its
+  longest window, (100 − used%) ÷ hours until that window resets, so the
+  quota that lapses soonest is spent first. Members' caps and `max_used`
+  still skip them first; equal scores go to file order; a member whose usage
+  cannot be read is picked only after every member with a score. It reads
+  every member's usage, where `random` stops at the first usable one.
+  `random` and the `load_balance` output are unchanged. See
+  `docs/configuration.md`.
+- The ui chooses it: a load balancing group's header has an algorithm menu
+  in place of the `algorithm: random` text, and choosing one rewrites the
+  whole group's `load_balance` (op `group.algorithm`). New groups still
+  start `random`. See `docs/operations.md`.
+- `doctor`'s warning on two identical members of a `most_left_per_hour`
+  group reads `same as choice 2a; picked only when 2a is skipped`: they score
+  the same and ties go to file order, so the later one adds no chance.
+  `random` groups keep `doubles its chance in the load balancing group`.
+- An account can have a usage ceiling, `max_used` (0–100): every choice of
+  that account, in every profile, is skipped while any of its windows is at
+  or over it, on top of the choice's own `cap`
+  (`7d window 96% >= max_used 95`; when the cap blocks too, its reason is
+  given). A choice without `cap` on such an account now reads usage and is
+  held to the ceiling; unknown usage skips it. Accounts without `max_used`
+  behave as before, and `account_ref` is unchanged. `modelpick config` shows
+  it, and `doctor`'s "never picked" check holds such a choice to the
+  ceiling (a fixed cap at or above it covers any later cap of the same
+  account and model). See `docs/configuration.md`.
+- The ui edits it: each row of the Accounts tab has a **Max used** box
+  (empty, showing `none`, when unset; Enter or leaving it saves, emptying it
+  clears, Esc reverts, and a value outside 0–100 or not a number is refused
+  with the reason). The Profiles tab notes `Account max used 95%` on every
+  card of such an account. See `docs/operations.md`.
+- `modelpick ui --service`, for launchd or systemd: never reuses another
+  instance, and exits 0 within 10 s of its executable being replaced, so the
+  service manager starts the new one. It prints its URLs without the token
+  and says where the token is. An example launchd agent is in
+  `examples/launchd/`. See `docs/operations.md`.
+- `modelpick ui --origin URL` accepts requests through a reverse proxy at URL
+  (Host its host, Origin it exactly) and prints the public URL as a second
+  line.
+
+### Changed
+
+- Running `modelpick ui` leaves one up-to-date UI: an instance whose
+  executable was replaced on disk is no longer reused. It is stopped
+  (SIGTERM, only the pid in `ui.json` that answered with its token; never
+  SIGKILL) and served over on its port, or, when it runs with `--service`,
+  waited for (up to 30 s) while it restarts itself, then reused. Only the
+  pid the ping reports (`X-Modelpick-Pid`) is signalled. With `--port`, the
+  port is also asked with the token in `ui-token`, so a deleted or stale
+  `ui.json` cannot leave a service failing on "address in use".
+- The UI's token is kept in `<cache>/ui-token` (`0600`) and reused by every
+  run, so the cookie and a saved link survive a restart or an upgrade.
+- An authenticated `GET /api/ping` carries `X-Modelpick-Binary-Replaced`,
+  `X-Modelpick-Service` and `X-Modelpick-Pid`.
+- Every UI response carries `Referrer-Policy: no-referrer`; the cookie set
+  through an `https` `--origin` is `Secure`.
 
 ## v0.6.0 — 2026-11-02
 

@@ -37,14 +37,15 @@ func allowedOrigin(origin string, port int) bool {
 
 // guard enforces Host, Origin and the token cookie before next runs. The
 // token in the query is accepted on GET / (which sets the cookie) and on GET
-// /api/ping only.
-func guard(next http.Handler, port int, token string) http.Handler {
+// /api/ping only. Besides loopback, Host and Origin may name pub, when set
+// (a server behind a reverse proxy); each is checked on its own.
+func guard(next http.Handler, port int, token string, pub PublicOrigin) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !allowedHost(r.Host, port) {
+		if !allowedHost(r.Host, port) && !pub.allowsHost(r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
-		if !originOK(r, port) {
+		if !originOK(r, port, pub) {
 			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return
 		}
@@ -59,8 +60,10 @@ func guard(next http.Handler, port int, token string) http.Handler {
 			return
 		}
 		if queryToken && r.URL.Path == "/" {
+			// Secure only through an https public origin: the loopback URL is
+			// plain http, where some browsers drop a Secure cookie.
 			http.SetCookie(w, &http.Cookie{Name: cookieName(port), Value: token, Path: "/",
-				HttpOnly: true, SameSite: http.SameSiteStrictMode})
+				HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: pub.https() && pub.allowsHost(r.Host)})
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
@@ -69,10 +72,23 @@ func guard(next http.Handler, port int, token string) http.Handler {
 }
 
 // originOK: a present Origin must be ours; a non-GET request must carry one.
-func originOK(r *http.Request, port int) bool {
+func originOK(r *http.Request, port int, pub PublicOrigin) bool {
 	o := r.Header.Get("Origin")
 	if o == "" {
 		return r.Method == http.MethodGet || r.Method == http.MethodHead
 	}
-	return allowedOrigin(o, port)
+	return allowedOrigin(o, port) || pub.allowsOrigin(o)
+}
+
+// ValidToken reports whether s has NewToken's form: 64 lowercase hex digits.
+func ValidToken(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

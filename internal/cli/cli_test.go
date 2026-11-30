@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,32 @@ func TestPickOpencodeLoginAccountRef(t *testing.T) {
 	p := parsePick(t, stdout)
 	if code != 0 || len(p.AccountRef) != 1 || p.AccountRef["vendor"] != "opencode-go" {
 		t.Fatalf("exit %d, want account_ref {vendor:opencode-go}; stdout\n%s", code, stdout)
+	}
+}
+
+// max_used changes which choices pass, never what a launcher is given:
+// account_ref stays the vendor's locator, with no max_used key.
+func TestPickMaxUsedNotInAccountRef(t *testing.T) {
+	cfg := `{"version":1,
+	"accounts":{"claude-main":{"vendor":"claude","config_dir":"~/.claude","max_used":95}},
+	"profiles":{"p":[{"account":"claude-main","model":"claude-opus-5-5","thinking":"high"}]}}`
+	claude := apptest.NewFake("claude")
+	claude.Readings["claude-main"] = apptest.ClaudeReading(10, 10)
+	stdout, stderr, code := run(apptest.NewDeps(t, cfg, claude), "pick", "p")
+	p := parsePick(t, stdout)
+	if code != 0 || p.Account == nil || *p.Account != "claude-main" {
+		t.Fatalf("exit %d, want 0 and claude-main; stderr %q; stdout\n%s", code, stderr, stdout)
+	}
+	// The uncapped choice read usage: the ceiling was in force.
+	if n := claude.Calls["claude-main"]; n != 1 {
+		t.Fatalf("usage calls for claude-main = %d, want 1 (held to max_used)", n)
+	}
+	want := map[string]any{"vendor": "claude", "config_dir": "/home/u/.claude"}
+	if !reflect.DeepEqual(p.AccountRef, want) {
+		t.Fatalf("account_ref = %v, want %v:\n%s", p.AccountRef, want, stdout)
+	}
+	if strings.Contains(stdout, "max_used") {
+		t.Fatalf("pick output names max_used:\n%s", stdout)
 	}
 }
 

@@ -73,6 +73,10 @@ func TestUsageStates(t *testing.T) {
 		{"retry passed", `{"retry_until":"2026-10-22T11:00:00Z"}`, false, "no reading yet", true},
 		{"failed, no reading", `{"last_attempt":"2026-10-22T11:59:00Z","last_error":"usage endpoint returned HTTP 500"}`,
 			false, "error: usage endpoint returned HTTP 500", true},
+		{"failed 429, no retry time", `{"last_attempt":"2026-10-22T11:59:00Z","last_error":"usage endpoint returned HTTP 429"}`,
+			false, "rate-limited (no retry time given)", true},
+		{"failed 503", `{"last_attempt":"2026-10-22T11:59:00Z","last_error":"usage endpoint returned HTTP 503"}`,
+			false, "error: usage endpoint returned HTTP 503", true},
 		{"failed after a reading", `{"last_good":{"taken_at":"2026-10-22T11:00:00Z","windows":[]},` +
 			`"last_attempt":"2026-10-22T11:59:00Z","last_error":"usage endpoint returned HTTP 500"}`,
 			false, "error: usage endpoint returned HTTP 500", true},

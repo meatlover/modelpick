@@ -87,7 +87,7 @@ Every key is optional; the defaults are built into the binary.
 |---|---|---|
 | `min_call_interval_minutes` | `15` | The floor: at most one usage call per account in this many minutes. A younger reading is used as is. `pick --refresh` and `ls --refresh` skip the floor, but never an unexpired server `Retry-After`. Must not be negative. |
 | `default_cap` | `95` | Cap (percent) used for window positions a choice's `cap` array does not cover. 0-100. |
-| `login_expiry_warning_days` | `7` | `doctor` warns when a login's refresh token expires within this many days, and reports an error once it has expired (renewal then fails until you log in again). 0 turns the check off; Codex and OpenCode Go logins have no known expiry and are never reported. Must not be negative. |
+| `login_expiry_warning_days` | `7` | `doctor` reports an error once a login's refresh token has expired (renewal then fails until you log in again). 0 turns off the expired-login error; any positive value turns it on. Codex and OpenCode Go logins have no known expiry and are never reported. Must not be negative. |
 
 ## `accounts`
 
@@ -106,12 +106,31 @@ would depend on the directory modelpick happens to run in.
 | `claude` | `config_dir` | macOS: the Keychain item Claude Code made for that directory (service `Claude Code-credentials` for `~/.claude`, `Claude Code-credentials-<8 hex>` otherwise); Linux, or no Keychain item: `<config_dir>/.credentials.json`. |
 | `codex` | `codex_home` | `<codex_home>/auth.json`. |
 | `opencode-go` | `key_file` and `key_line`, or neither | `key_line` is the 1-based index among the key lines of `key_file`, ignoring blank lines and `#` comments. With neither, the key is OpenCode's own login (`opencode auth login`, OpenCode Go), read from `$XDG_DATA_HOME/opencode/auth.json` when `XDG_DATA_HOME` is an absolute path, else `~/.local/share/opencode/auth.json`. One account per login; more keys need a key file. |
-| `copilot` | none | OpenCode's own GitHub Copilot login: the `github-copilot` entry of `$XDG_DATA_HOME/opencode/auth.json` (when `XDG_DATA_HOME` is an absolute path), else `~/.local/share/opencode/auth.json`. Log in with `opencode auth login` and pick GitHub Copilot. One account per login, so an account is just `{ "vendor": "copilot" }`; any other field is rejected. |
+| `copilot` | none | OpenCode's own GitHub Copilot login: the `github-copilot` entry of `$XDG_DATA_HOME/opencode/auth.json` (when `XDG_DATA_HOME` is an absolute path), else `~/.local/share/opencode/auth.json`. Log in with `opencode auth login` and pick GitHub Copilot. One account per login, so an account is just `{ "vendor": "copilot" }`, plus [`max_used`](#accounts) if you want a ceiling; any other field is rejected. |
+
+Any account, whatever its vendor, may also have:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `max_used` | no | A usage ceiling in percent, 0–100. Every choice of the account, in every profile, is skipped while any of its windows is at or over it (`used% >= max_used`), on top of the choice's own `cap`. Omit it for no ceiling; `null` is an error (`max_used must not be null: omit max_used for no ceiling`), as is a value outside 0–100 (`accounts.<name>.max_used: must be between 0 and 100`). |
+
+```json
+"claude-main": { "vendor": "claude", "config_dir": "~/.claude", "max_used": 95 }
+```
+
+With that, a `"pace+50"` choice of `claude-main` whose pace line allows 99%
+is still skipped at 96% (`7d window 96% >= max_used 95`). The ceiling applies
+to every window that applies to the choice's model, including windows of
+unknown length and pace caps that fell back to `default_cap`. When the
+choice's cap blocks too, the cap's reason is the one given. A choice without
+`cap` on an account with a ceiling is no longer free: its usage is read and
+the ceiling applies (see [Caps](#caps)).
 
 `pick` copies the chosen account's object into `account_ref` with paths made
 absolute, so a launcher can use it (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, which
 key) without parsing this file. That is safe because accounts cannot hold a
-secret.
+secret. `max_used` is not copied: it is how modelpick picks, not where the
+login lives.
 
 ## `schedules`
 
@@ -189,13 +208,29 @@ in the example is one.
 
 | Key | Required | Meaning |
 |---|---|---|
-| `load_balance` | yes | The algorithm. Only `"random"` exists. It is required, not defaulted, so a later algorithm cannot change what an existing file means. |
+| `load_balance` | yes | The algorithm: `"random"` or `"most_left_per_hour"` (below). It is required, not defaulted, so a later algorithm cannot change what an existing file means. |
 | `choices` | yes | At least 2 members, each a choice as in the table above, with its own `cap` and schedules. A member cannot be a group. |
 
 A group has exactly these two keys; caps and schedules belong to the members.
 Both `account` and `load_balance` on one item, or neither, is an error, as is
 an unknown algorithm (the message lists the known ones). Errors locate the
 member, for example `profiles.reviewer[0].choices[1].cap`.
+
+| Algorithm | Picks |
+|---|---|
+| `random` | The first usable member, trying them in a random order. Only the members it tries have their usage read. |
+| `most_left_per_hour` | The usable member with the most quota left per hour on its longest window: (100 − used%) ÷ hours until that window resets, the hours counted as at least one minute. It always picks the top score; equal scores go to the member first in the file. |
+
+For both, a member's own `cap` and its account's `max_used` skip it first:
+with `most_left_per_hour`, a member whose 5h window is at its cap of 95 is
+skipped however much its 30d window has left. `most_left_per_hour` reads the
+usage of every member that passes the schedules and credentials, where
+`random` stops at the first usable one. A member with no score (its usage
+cannot be read, no window of known length, or a longest window without a reset
+time) can still be picked, but only after every member with a score. Among
+keys with similar use, the one whose monthly window resets soonest is spent
+first. Picks keep no state, so the picks between two usage readings all go to
+the same member.
 
 Numbers count positions: in `reviewer` the group is 1 and the Claude choice
 is 2. Members are `1a`, `1b`, `1c`; that is how `doctor` and the UI name them.
@@ -274,7 +309,9 @@ Array length against the number of windows:
   so it is usable even when usage is unknown. This is how a profile gets a
   fallback choice. A profile without one is allowed; `doctor` instead warns
   when an earlier choice makes a later one impossible to pick
-  (`never picked, choice 1 always wins first`).
+  (`never picked, choice 1 always wins first`). The exception is an account
+  with [`max_used`](#accounts): its uncapped choices are held to the ceiling
+  on every window, so their usage is read, and unknown usage skips them.
 - **`"cap": null`** is an error ("omit cap for no limit").
 - **`"cap": []`** is capped, with every window at `default_cap`.
 

@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,6 +39,7 @@ func (s *syncBuf) String() string {
 }
 
 // uiRig is a ui command with every seam faked and all paths in a temp dir.
+// Its clock moves only when the command sleeps, so no test waits for real.
 type uiRig struct {
 	t        *testing.T
 	d        app.Deps
@@ -43,33 +47,92 @@ type uiRig struct {
 	cacheDir string
 	sig      chan os.Signal
 	listened []string
-	failOn   string // an address the fake listen refuses
+	failOn   string            // an address the fake listen refuses
+	busy     func(string) bool // more addresses it refuses, when set
 	pingOK   bool
+	pingFn   func(port int, token string) pingReply // overrides pingOK when set
 	alive    bool
+	aliveFn  func(pid int) bool // overrides alive when set
+	killed   []string           // "<pid> <signal>", in order
+	onKill   func(pid int)
+	now      time.Time
+	slept    time.Duration
+	onSleep  func()
+	tick     chan time.Time
+	tickedAt time.Duration // the interval the command asked Tick for
+	replaced atomic.Bool
 	opened   []string
 	openErr  error
 	out, err syncBuf
 }
 
+// portLn is a real listener that reports the port the command asked for,
+// so a test can assert the port without owning it.
+type portLn struct {
+	net.Listener
+	port int
+}
+
+func (l portLn) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: l.port} }
+
 func newUIRig(t *testing.T) *uiRig {
 	t.Helper()
 	dir := t.TempDir()
-	r := &uiRig{t: t, cacheDir: filepath.Join(dir, "modelpick"), sig: make(chan os.Signal, 1)}
+	r := &uiRig{t: t, cacheDir: filepath.Join(dir, "modelpick"), sig: make(chan os.Signal, 1),
+		now: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC), tick: make(chan time.Time)}
 	env := map[string]string{"XDG_CACHE_HOME": dir, "MODELPICK_CONFIG": filepath.Join(dir, "none.json")}
 	r.d = app.Deps{Getenv: func(k string) string { return env[k] }, Home: dir, Now: time.Now}
 	r.env = uiEnv{
 		Listen: func(addr string) (net.Listener, error) {
 			r.listened = append(r.listened, addr)
-			if addr == r.failOn {
+			if addr == r.failOn || (r.busy != nil && r.busy(addr)) {
 				return nil, errors.New("address in use")
 			}
-			return net.Listen("tcp", "127.0.0.1:0")
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				return nil, err
+			}
+			if _, p, _ := net.SplitHostPort(addr); p != "0" {
+				n, _ := strconv.Atoi(p)
+				return portLn{ln, n}, nil
+			}
+			return ln, nil
 		},
-		Ping:     func(int, string) bool { return r.pingOK },
-		Open:     func(u string) error { r.opened = append(r.opened, u); return r.openErr },
-		Signal:   func() (<-chan os.Signal, func()) { return r.sig, func() {} },
-		PidAlive: func(int) bool { return r.alive },
-		Pid:      4242,
+		Ping: func(port int, token string) pingReply {
+			if r.pingFn != nil {
+				return r.pingFn(port, token)
+			}
+			return pingReply{Answered: r.pingOK}
+		},
+		Open:   func(u string) error { r.opened = append(r.opened, u); return r.openErr },
+		Signal: func() (<-chan os.Signal, func()) { return r.sig, func() {} },
+		PidAlive: func(pid int) bool {
+			if r.aliveFn != nil {
+				return r.aliveFn(pid)
+			}
+			return r.alive
+		},
+		Kill: func(pid int, sig syscall.Signal) error {
+			r.killed = append(r.killed, fmt.Sprintf("%d %v", pid, sig))
+			if r.onKill != nil {
+				r.onKill(pid)
+			}
+			return nil
+		},
+		Now: func() time.Time { return r.now },
+		Sleep: func(d time.Duration) {
+			r.now = r.now.Add(d)
+			r.slept += d
+			if r.onSleep != nil {
+				r.onSleep()
+			}
+		},
+		Tick: func(d time.Duration) (<-chan time.Time, func()) {
+			r.tickedAt = d
+			return r.tick, func() {}
+		},
+		BinaryReplaced: r.replaced.Load,
+		Pid:            4242,
 	}
 	return r
 }
@@ -90,12 +153,19 @@ func (r *uiRig) writeUIFile(pid, port int, token string) {
 // start runs the command in a goroutine and waits for the printed line.
 func (r *uiRig) start(args ...string) (done chan int, line string) {
 	r.t.Helper()
+	done, lines := r.startN(1, args...)
+	return done, lines[0]
+}
+
+// startN runs the command in a goroutine and waits for n printed lines.
+func (r *uiRig) startN(n int, args ...string) (done chan int, lines []string) {
+	r.t.Helper()
 	done = make(chan int, 1)
 	go func() { done <- runUIWith(args, &r.out, &r.err, r.d, r.env) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if s := r.out.String(); strings.HasSuffix(s, "\n") {
-			return done, strings.TrimSpace(s)
+		if s := r.out.String(); strings.Count(s, "\n") >= n {
+			return done, strings.Split(strings.TrimSpace(s), "\n")
 		}
 		select {
 		case code := <-done:
@@ -103,8 +173,8 @@ func (r *uiRig) start(args ...string) (done chan int, line string) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	r.t.Fatal("no output line in 5 s")
-	return nil, ""
+	r.t.Fatalf("no %d output lines in 5 s", n)
+	return nil, nil
 }
 
 func (r *uiRig) stop(done chan int) int {
@@ -284,7 +354,7 @@ func TestMainDispatchesUI(t *testing.T) {
 	if code := Main([]string{"ui", "--bogus"}, &out, &errOut, app.Deps{}); code != 1 || !strings.Contains(errOut.String(), "modelpick ui") {
 		t.Errorf("exit %d stderr %q", code, errOut.String())
 	}
-	if !strings.Contains(usageText, "modelpick ui [--port N] [--no-open]") {
+	if !strings.Contains(usageText, "modelpick ui [--port N] [--no-open] [--service] [--origin URL]") {
 		t.Error("usage text does not list ui")
 	}
 }

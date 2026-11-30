@@ -1,20 +1,41 @@
 package core
 
-import "strconv"
+import (
+	"math"
+	"strconv"
+	"time"
 
-// Algorithm chooses one member of a load balancing group. members are the
-// group's members still in play (those that passed the checks that read no
-// usage), and i in usable and in the result indexes that slice. usable is
-// lazy: it is asked about one member at a time, and asking may read usage, so
-// an algorithm asks only as far as it must. Pick returns the index of the
-// chosen member, or false when no member is usable.
+	"github.com/meatlover/modelpick/internal/adapter"
+)
+
+// Members is what an Algorithm is given about a group's members still in play
+// (those that passed the checks that read no usage); i in Usable and Windows,
+// and in Pick's result, indexes Choices.
+type Members struct {
+	Choices []Choice
+	Now     time.Time
+	// Usable applies the cap steps to one member and records its skip. It is
+	// lazy and may read usage, so an algorithm asks only as far as it must.
+	Usable func(i int) bool
+	// Windows is the member's windows after ApplyResets and OrderWindows for
+	// its model, or nil when its usage is unknown. It reads usage (once per
+	// account in a pick).
+	Windows func(i int) []adapter.Window
+	Shuffle Shuffle
+}
+
+// Algorithm chooses one member of a load balancing group. Pick returns the
+// index of the chosen member, or false when no member is usable.
 type Algorithm interface {
-	Pick(members []Choice, usable func(i int) bool, shuffle func(n int, swap func(i, j int))) (int, bool)
+	Pick(m Members) (int, bool)
 }
 
 // Algorithms is the one list of load balancing algorithms: validation, pick
 // and the ui all read it. A new algorithm is a new entry here.
-var Algorithms = map[string]Algorithm{"random": randomAlgorithm{}}
+var Algorithms = map[string]Algorithm{
+	"random":             randomAlgorithm{},
+	"most_left_per_hour": mostLeftPerHour{},
+}
 
 // AlgorithmNames returns the names in Algorithms, sorted.
 func AlgorithmNames() []string { return sortedKeys(Algorithms) }
@@ -23,18 +44,65 @@ func AlgorithmNames() []string { return sortedKeys(Algorithms) }
 // usable one.
 type randomAlgorithm struct{}
 
-func (randomAlgorithm) Pick(members []Choice, usable func(i int) bool, shuffle func(n int, swap func(i, j int))) (int, bool) {
-	order := make([]int, len(members))
+func (randomAlgorithm) Pick(m Members) (int, bool) {
+	order := make([]int, len(m.Choices))
 	for i := range order {
 		order[i] = i
 	}
-	shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+	m.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
 	for _, i := range order {
-		if usable(i) {
+		if m.Usable(i) {
 			return i, true
 		}
 	}
 	return 0, false
+}
+
+// mostLeftPerHour picks the usable member with the top LeftPerHour score, so
+// the quota that lapses soonest is spent first (most_left_per_hour spec). It
+// asks Usable about every member before ranking, so caps and max_used skip a
+// member however well it scores, and it reads every usable member's usage.
+// Ties go to file order; members without a score rank after every scored
+// one, in file order. It ignores the shuffle.
+type mostLeftPerHour struct{}
+
+func (mostLeftPerHour) Pick(m Members) (int, bool) {
+	var usable []int
+	for i := range m.Choices {
+		if m.Usable(i) {
+			usable = append(usable, i)
+		}
+	}
+	if len(usable) == 0 {
+		return 0, false
+	}
+	best, bestScore := usable[0], math.Inf(-1)
+	for _, i := range usable {
+		if score, ok := LeftPerHour(m.Windows(i), m.Now); ok && score > bestScore {
+			best, bestScore = i, score
+		}
+	}
+	return best, true
+}
+
+// LeftPerHour scores ordered windows (most_left_per_hour spec): the share
+// left on the longest window, (100 − used%), over the hours until it resets,
+// floored at one minute so a reset seconds away (or just passed) stays
+// finite. The longest window is the one of greatest Length; on a tie, the
+// first. It returns false when there is no score: no window of known length,
+// or a longest window without a reset time.
+func LeftPerHour(ws []adapter.Window, now time.Time) (float64, bool) {
+	longest := -1
+	for i, w := range ws {
+		if w.Length > 0 && (longest < 0 || w.Length > ws[longest].Length) {
+			longest = i
+		}
+	}
+	if longest < 0 || ws[longest].ResetsAt.IsZero() {
+		return 0, false
+	}
+	hours := max(ws[longest].ResetsAt.Sub(now).Hours(), 1.0/60)
+	return (100 - ws[longest].UsedPct) / hours, true
 }
 
 // Position is one place in a profile's order: a plain choice (End = Start+1,

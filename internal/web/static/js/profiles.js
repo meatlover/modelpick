@@ -478,20 +478,30 @@ function card(v, i, member) {
   return el;
 }
 
-// groupHead is a group's header: what it is, its algorithm (as text while
-// there is one algorithm; spec §8 makes it a menu once there are two), and
-// Stop load balancing, which dissolves it. Its handle, first, drags the
-// whole group; while selecting an empty box keeps its place.
+// groupHead is a group's header: what it is, its algorithm menu (the
+// state's algorithms; choosing one sends group.algorithm), and Stop load
+// balancing, which dissolves it. Its handle, first, drags the whole group;
+// while selecting an empty box keeps its place.
 function groupHead(v, pos, n, expect) {
   const k = pos.end - pos.start;
   return h("div", { class: "p-group-head" },
     h("span", { class: v.lb ? "p-group-grip" : "p-handle", "aria-hidden": "true" }, v.lb ? null : dots()),
     h("span", { class: "p-group-title" }, `${n} · Load balancing ${k} models`),
-    h("span", { class: "p-group-how" }, `· algorithm: ${pos.load_balance}`),
+    h("label", { class: "p-group-how", inert: Boolean(v.lb) }, "· algorithm:",
+      h("select", { "aria-label": `Algorithm of choice ${n}`, "data-key": `group-${pos.start}-algorithm`,
+        onChange: (e) => setAlgorithm(v, pos, expect, e.target.value) },
+      options(v.st.algorithms, pos.load_balance))),
     h("button", { type: "button", class: "btn btn-quiet p-group-stop", "data-key": `group-${pos.start}-stop`,
       inert: Boolean(v.lb),
       onClick: () => sendOp("group.dissolve", () => ({ profile: v.prof.name, index: pos.start, expect: expect() })) },
     "Stop load balancing"));
+}
+
+// setAlgorithm sends group.algorithm for the group at pos; a refusal
+// redraws, so the menu shows the file's algorithm again.
+async function setAlgorithm(v, pos, expect, value) {
+  const r = await sendOp("group.algorithm", () => ({ profile: v.prof.name, index: pos.start, expect: expect(), value }));
+  if (!r.ok) paint();
 }
 
 // groupFrame draws the load balancing group at position n (pos from

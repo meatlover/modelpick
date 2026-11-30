@@ -37,7 +37,8 @@ tester           opencode-go  go-2        opencode-go/deepseek-v4.1  -
 
 A failed profile's row holds its name and the reason only.
 
-`--refresh` makes a usage call for each account a capped choice reaches, even
+`--refresh` makes a usage call for each account a capped choice (or any
+choice of an account with `max_used`) reaches, even
 when the last reading is younger than the floor. It never overrides an
 unexpired server `Retry-After`, and it does not renew an expired login for a
 reading younger than the floor.
@@ -123,16 +124,29 @@ The [operations guide](operations.md#troubleshooting) explains every message.
 ### `modelpick ui`
 
 ```
-modelpick ui [--port N] [--no-open]
+modelpick ui [--port N] [--no-open] [--service] [--origin URL]
 ```
 
 Serves a page on `127.0.0.1` for reading usage and editing the config, prints
 `modelpick ui: http://127.0.0.1:<port>/?t=<token>`, and opens it in the
 browser unless `--no-open`. It runs until Ctrl-C or SIGTERM and then exits 0.
-`--port N` listens on port N; without it, the previous run's port when free,
-else any. When another `modelpick ui` of the same user is running and
-answers, it prints and opens that one's URL and exits 0. See
-[the UI](operations.md#the-ui-modelpick-ui).
+
+- `--port N` listens on port N; without it, the previous run's port when
+  free, else any.
+- `--origin URL` also accepts requests made through a reverse proxy at `URL`
+  (`http` or `https`, a host and an optional port, nothing else) and prints
+  `modelpick ui: <URL>/?t=<token>` as a second line. A malformed `URL` is bad
+  usage (exit 1).
+- `--service` is for a service manager such as launchd: it never reuses
+  another instance, prints its URLs without the token (its output usually
+  goes to a log) and says where the token is, and it exits 0 once its own
+  executable is replaced on disk, so the manager starts the new one.
+
+When another `modelpick ui` of the same user is running, answers and is up to
+date, it prints and opens that one's URL and exits 0. One whose executable
+was replaced is stopped (SIGTERM) and served over, unless it is a service,
+which is waited for (up to 30 s) and then reused; if it does not come back,
+exit 1. See [the UI](operations.md#the-ui-modelpick-ui).
 
 ### `modelpick version`
 
@@ -215,24 +229,26 @@ Accounts hold no secret, so it is safe to print:
 ### `load_balance`
 
 `null` unless the picked choice is a member of a load balancing group, then
-`{"algorithm": "random", "choice": 1, "member": "1b"}`: the algorithm, the
-group's position in the profile (a number), and the member's label.
+`{"algorithm": "random", "choice": 1, "member": "1b"}`: the group's
+algorithm (`random` or `most_left_per_hour`), the group's position in the
+profile (a number), and the member's label.
 
 ### `skipped`
 
 One `{"account": "<a>", "model": "<m>", "why": "<reason>"}` per choice passed
-over. A group's members are listed in file order, whatever order the shuffle
-tried them in. The reasons:
+over. A group's members are listed in file order, whatever order the
+algorithm tried them in. The reasons:
 
 | `why` | Cause |
 |---|---|
 | `in schedule <name>` | A `skip_during` schedule matches now. |
 | `outside schedule <name>` | The choice has `allow_during` and its schedule does not match now; `outside schedules <a>, <b>` when it lists several. |
 | `credential missing (see errors)` | The account's login is missing or unreadable; `errors` says which. |
-| `usage unknown (see errors)` | The choice is capped and the account has no usable reading; `errors` says why. |
+| `usage unknown (see errors)` | The choice is capped, or its account has `max_used`, and the account has no usable reading; `errors` says why. |
 | `usage unknown (no windows reported)` | The reading has no window that applies to this model. |
 | `<window> window <used>% >= cap <cap>` | A window is at or over its fixed cap, for example `5h window 93% >= cap 90`. |
 | `<window> window <used>% >= pace <allowed>% (<where>, <+N or -N>)` | A window is at or over its pace cap, for example `7d window 58% >= pace 52.9% (day 3 of 7, +10)` or `7d window 44% >= pace 40% (day 3.5 of 7, -10)`. `<where>` is `day D of L` for a whole-day window, else `hour H of L`. The offset always carries its ASCII sign: `+10`, `+0`, `-10`. |
+| `<window> window <used>% >= max_used <max>` | A window is at or over the account's ceiling, `max_used`, for example `7d window 96% >= max_used 95`. Checked after the choice's cap: when the cap blocks too, the cap's reason is given. |
 | `<window> window has no reset time; <cap> cannot be judged` | A `pace-N` or `pace+0` cap (`<cap>` as written, for example `pace-10`) on a window whose length is known and reset time is not. A `pace+N` cap with N above 0 uses `default_cap` there instead (none if the window is at 0%). |
 
 `<window>` is the window's length (`5h`, `7d`, `30d`), or `?` when the vendor
@@ -371,7 +387,8 @@ for a model that takes none.
 The real output is indented over many lines; the shape is:
 
 - `settings`: all three keys, with defaults filled in.
-- `accounts`: each account's fields with absolute paths.
+- `accounts`: each account's fields with absolute paths, and `max_used`
+  when the account has one.
 - `schedules`: exactly as written in the file.
 - `profiles`: each item is a choice or a group
   (`{"load_balance": "random", "choices": [...]}`). A choice has `account`,

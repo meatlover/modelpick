@@ -51,9 +51,12 @@ type Choice struct {
 
 // Config is a validated modelpick configuration.
 type Config struct {
-	Path      string
-	Settings  Settings
-	Accounts  map[string]adapter.Account // Name filled, all paths home-expanded
+	Path     string
+	Settings Settings
+	Accounts map[string]adapter.Account // Name filled, all paths home-expanded
+	// MaxUsed is each account's usage ceiling (max_used), percent; an
+	// account without one is absent.
+	MaxUsed   map[string]float64
 	Schedules map[string]Schedule
 	Profiles  map[string][]Choice
 }
@@ -168,6 +171,9 @@ func (p parser) validate(doc *Doc, home string) (*Config, error) {
 	if cfg.Accounts, err = p.accounts(doc.Accounts, home); err != nil {
 		return nil, err
 	}
+	if cfg.MaxUsed, err = p.maxUsed(doc.Accounts); err != nil {
+		return nil, err
+	}
 	if cfg.Schedules, err = p.schedules(doc.Schedules); err != nil {
 		return nil, err
 	}
@@ -224,6 +230,22 @@ func (p parser) accounts(docs map[string]DocAccount, home string) (map[string]ad
 		a.CodexHome = pathx.ExpandHome(a.CodexHome, home)
 		a.KeyFile = pathx.ExpandHome(a.KeyFile, home)
 		out[name] = a
+	}
+	return out, nil
+}
+
+// maxUsed collects the accounts' usage ceilings, each 0–100.
+func (p parser) maxUsed(docs map[string]DocAccount) (map[string]float64, error) {
+	out := map[string]float64{}
+	for _, name := range sortedKeys(docs) {
+		m := docs[name].MaxUsed
+		if m == nil {
+			continue
+		}
+		if *m < 0 || *m > 100 {
+			return nil, p.fail("accounts."+name+".max_used", "must be between 0 and 100")
+		}
+		out[name] = *m
 	}
 	return out, nil
 }

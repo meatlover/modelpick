@@ -579,7 +579,38 @@ var accountCases = []opCase{
 		args: `{"name":"nope","with_choices":true}`, refused: "Unknown account nope"},
 }
 
+func setMaxUsed(name, value string) string {
+	return `{"name":"` + name + `","field":"max_used","value":` + value + `}`
+}
+
+var maxUsedCases = []opCase{
+	{name: "set", doc: base, op: "account.set", args: setMaxUsed("claude-main", "95"),
+		want: base.acct("claude-main", `{"vendor":"claude","config_dir":"~/.claude","max_used":95}`)},
+	{name: "set 0", doc: base, op: "account.set", args: setMaxUsed("go-1", "0"),
+		want: base.acct("go-1", `{"vendor":"opencode-go","key_file":"~/.ssh/opencode-go-api","key_line":1,"max_used":0}`)},
+	{name: "change", doc: base.acct("claude-main", `{"vendor":"claude","config_dir":"~/.claude","max_used":95}`),
+		op: "account.set", args: setMaxUsed("claude-main", "92.5"),
+		want: base.acct("claude-main", `{"vendor":"claude","config_dir":"~/.claude","max_used":92.5}`)},
+	{name: "clear", doc: base.acct("claude-main", `{"vendor":"claude","config_dir":"~/.claude","max_used":95}`),
+		op: "account.set", args: setMaxUsed("claude-main", "null"), want: base},
+	{name: "clear when unset", doc: base, op: "account.set", args: setMaxUsed("claude-main", "null"), want: base},
+	{name: "above 100", doc: base, op: "account.set", args: setMaxUsed("claude-main", "101"),
+		refused: "Account claude-main max used: 101 is outside 0–100%"},
+	{name: "negative", doc: base, op: "account.set", args: setMaxUsed("claude-main", "-1"),
+		refused: "Account claude-main max used: -1 is outside 0–100%"},
+	{name: "text", doc: base, op: "account.set", args: setMaxUsed("claude-main", `"95"`),
+		refused: `Account claude-main max used: "95" is not a number`},
+	{name: "no value", doc: base, op: "account.set", args: `{"name":"claude-main","field":"max_used"}`,
+		refused: "Account claude-main max used: nothing is not a number"},
+	{name: "unknown account", doc: base, op: "account.set", args: setMaxUsed("nope", "95"),
+		refused: "Unknown account nope"},
+	{name: "unknown field", doc: base, op: "account.set", args: `{"name":"claude-main","field":"config_dir","value":"~/x"}`,
+		refused: "Account claude-main: unknown field config_dir"},
+}
+
 func TestOpAccount(t *testing.T) { runOps(t, accountCases) }
+
+func TestOpAccountMaxUsed(t *testing.T) { runOps(t, maxUsedCases) }
 
 // TestOpRefusedIsError pins that a refusal is a *Refused whose Error is the
 // reason, as Task 10's gate and the HTTP layer read it.

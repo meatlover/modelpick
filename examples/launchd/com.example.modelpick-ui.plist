@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  modelpick ui as an always-on service; see docs/operations.md, "Running it
+  as a service". launchd does not expand a tilde, so replace /Users/you with
+  your home directory. The origin argument is the public URL a reverse proxy
+  serves the page at; leave out that pair when only http://127.0.0.1:8793 is
+  used. Install it in ~/Library/LaunchAgents and load it with
+  launchctl bootstrap gui/UID ~/Library/LaunchAgents/com.example.modelpick-ui.plist
+  (UID from id -u).
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.example.modelpick-ui</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/you/.local/bin/modelpick</string>
+		<string>ui</string>
+		<string>--service</string>
+		<string>--port</string>
+		<string>8793</string>
+		<string>--origin</string>
+		<string>https://modelpick.example.com</string>
+		<string>--no-open</string>
+	</array>
+	<!--
+	  launchd does not read your shell profile: the service gets only this
+	  environment. modelpick looks up claude, codex and opencode on PATH
+	  (doctor, ls models, a Claude renewal), and its usage calls honor the
+	  proxy variables, so copy both from your shell. Replace the opencode
+	  directory with where yours is (dirname of: command -v opencode).
+	-->
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/Users/you/.local/bin:/Users/you/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<!--
+		  Only when your shell sets a proxy; uncomment and use your values.
+		<key>HTTP_PROXY</key>
+		<string>http://proxy.example:3128</string>
+		<key>HTTPS_PROXY</key>
+		<string>http://proxy.example:3128</string>
+		<key>ALL_PROXY</key>
+		<string>http://proxy.example:3128</string>
+		-->
+		<key>NO_PROXY</key>
+		<string>127.0.0.1,localhost</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/Users/you</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<!-- Seconds between restarts, so a failing start does not spin. -->
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/you/Library/Logs/modelpick-ui.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/you/Library/Logs/modelpick-ui.log</string>
+</dict>
+</plist>

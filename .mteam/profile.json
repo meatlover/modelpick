@@ -1,0 +1,23 @@
+{
+  "checks": [
+    { "id": "fmt", "command": ["sh", "-c", "out=$(gofmt -l .) && [ -z \"$out\" ] || { echo \"gofmt -l:\"; echo \"$out\"; exit 1; }"], "tier": "fast", "report": "exit-only" },
+    { "id": "vet", "command": ["sh", "-c", "go vet ./... && go vet -tags live ./..."], "tier": "fast", "report": "exit-only",
+      "paths": ["**/*.go", "go.mod", "go.sum"] },
+    { "id": "test", "command": ["go", "test", "-json", "-count=1", "./..."], "tier": "fast", "report": "go-test-json",
+      "paths": ["**/*.go", "go.mod", "go.sum", "**/testdata/**"] },
+    { "id": "race", "command": ["go", "test", "-race", "-json", "-count=1", "./cmd/modelpick-e2e-server", "./internal/app/apptest"], "tier": "fast", "report": "go-test-json",
+      "paths": ["**/*.go", "go.mod", "go.sum"] },
+    { "id": "e2e", "command": ["sh", "-c", "cd e2e && npm ci --silent && cd .. && bash scripts/e2e.sh"], "tier": "fast", "report": "exit-only",
+      "paths": ["internal/**", "cmd/**", "e2e/**", "scripts/**", ".githooks/**", "go.mod", "go.sum"], "timeout": 1200 },
+    { "id": "build", "command": ["sh", "-c", "while read -r t; do GOOS=${t%/*} GOARCH=${t#*/} go build ./... || exit 1; done < scripts/targets"], "tier": "fast", "report": "exit-only",
+      "paths": ["**/*.go", "go.mod", "go.sum", "scripts/targets"] }
+  ],
+  "protected": [".mteam/**", "scripts/check.sh", "scripts/e2e.sh", "scripts/e2e-needed.sh", ".githooks/**", "internal/archtest/**", ".github/workflows/**"],
+  "interfaces": ["internal/cli/**", "docs/reference.md", "docs/configuration.md"],
+  "install": {
+    "staging": { "command": ["sh", "scripts/mteam-install.sh", "staging"], "checks": [], "timeout": 600 },
+    "production": { "command": ["sh", "scripts/mteam-install.sh", "production"], "checks": [], "timeout": 900, "ask": false }
+  },
+  "known_red": [],
+  "flaky": []
+}

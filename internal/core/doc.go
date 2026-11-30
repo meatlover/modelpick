@@ -26,6 +26,8 @@ type DocAccount struct {
 	CodexHome string `json:"codex_home"`
 	KeyFile   string `json:"key_file"`
 	KeyLine   int    `json:"key_line"`
+	// MaxUsed is the account's usage ceiling in percent; nil = none.
+	MaxUsed *float64 `json:"max_used"`
 }
 
 // DocChoice is one choice as written. Cap is written only when Capped.
@@ -114,9 +116,22 @@ func (p parser) decodeAccounts(raws map[string]json.RawMessage) (map[string]DocA
 		if err := p.strict(raws[name], &a, "accounts."+name); err != nil {
 			return nil, err
 		}
+		if a.MaxUsed == nil && p.nullMaxUsed(raws[name]) {
+			return nil, p.fail("accounts."+name+".max_used", "max_used must not be null: omit max_used for no ceiling")
+		}
 		out[name] = a
 	}
 	return out, nil
+}
+
+// nullMaxUsed reports whether an account object has "max_used": null, which
+// decodes as absent but is refused, as a null cap is.
+func (p parser) nullMaxUsed(raw json.RawMessage) bool {
+	var keys struct {
+		MaxUsed json.RawMessage `json:"max_used"`
+	}
+	_ = json.Unmarshal(raw, &keys) // raw decoded strictly a moment ago
+	return strings.TrimSpace(string(keys.MaxUsed)) == "null"
 }
 
 func (p parser) decodeSchedules(raws map[string]json.RawMessage) (map[string][]DocRule, error) {
@@ -422,6 +437,9 @@ func encodeAccount(lv int, a DocAccount) string {
 	}
 	if a.KeyLine != 0 {
 		ms = append(ms, member{"key_line", strconv.Itoa(a.KeyLine)})
+	}
+	if a.MaxUsed != nil {
+		ms = append(ms, member{"max_used", num(*a.MaxUsed)})
 	}
 	return obj(lv, ms)
 }

@@ -174,3 +174,99 @@ test("an account's Remove rests dim and grey, red on hover or focus", async ({ p
   await expect.poll(look).toBe("1 none");
   expect(await btn.evaluate((el) => getComputedStyle(el).color)).toBe("rgb(110, 20, 20)");
 });
+
+// ---------- max used ----------
+//
+// Each row's Max used box shows the account's usage ceiling as "95%", or is
+// empty with the placeholder "none" when it has none. Enter or leaving the
+// box saves it (account.set field max_used), empty clears it, Escape puts
+// the stored value back. A value the server refuses is toasted and the box
+// shows the stored value again.
+
+const maxBox = (page, name) => page.getByRole("textbox", { name: `Max used for ${name}`, exact: true });
+const toasts = (page) => page.locator("#toasts");
+const maxOf = (c) => c.accounts["claude-main"].max_used ?? null;
+
+test("max used: none shows an empty box; 95 is saved and shown after a reload", async ({ page }) => {
+  const box = maxBox(page, "claude-main");
+  await expect(box).toHaveValue("");
+  await expect(box).toHaveAttribute("placeholder", "none");
+  await box.fill("95");
+  await act(page, () => box.press("Enter"));
+  await expectConfig(server.configPath, (c) => c.accounts["claude-main"],
+    { vendor: "claude", config_dir: "~/.claude", max_used: 95 }, "max_used is in the file, the rest kept");
+  await expect(box).toHaveValue("95%");
+  await page.reload();
+  await page.getByRole("link", { name: "Accounts", exact: true }).click();
+  await expect(maxBox(page, "claude-main")).toHaveValue("95%");
+  await expect(maxBox(page, "claude-spare")).toHaveValue("");
+});
+
+test("max used: emptying the box clears the ceiling", async ({ page }) => {
+  handEdit(server.configPath, (c) => {
+    c.accounts["claude-main"].max_used = 95;
+  });
+  await page.reload();
+  const box = maxBox(page, "claude-main");
+  await expect(box).toHaveValue("95%");
+  await box.fill("");
+  await act(page, () => box.press("Enter"));
+  await expectConfig(server.configPath, (c) => "max_used" in c.accounts["claude-main"], false,
+    "max_used is gone from the file");
+  await expect(box).toHaveValue("");
+  await expect(box).toHaveAttribute("placeholder", "none");
+});
+
+test("max used: leaving the box saves it; Escape puts the stored value back", async ({ page }) => {
+  const box = maxBox(page, "claude-main");
+  await box.fill("80%");
+  await act(page, () => box.press("Tab"));
+  await expectConfig(server.configPath, maxOf, 80, "leaving the box saved 80");
+  await expect(box).toHaveValue("80%");
+  const before = fs.readFileSync(server.configPath, "utf8");
+  await box.fill("70");
+  await box.press("Escape");
+  await expect(box).toHaveValue("80%");
+  await expect(box).toBeFocused();
+  await box.press("Tab");
+  expectUnchanged(server.configPath, before);
+});
+
+test("max used: a value out of 0–100 or not a number is refused and nothing changes", async ({ page }) => {
+  handEdit(server.configPath, (c) => {
+    c.accounts["claude-main"].max_used = 90;
+  });
+  await page.reload();
+  const before = fs.readFileSync(server.configPath, "utf8");
+  const box = maxBox(page, "claude-main");
+  await expect(box).toHaveValue("90%");
+  await box.fill("120");
+  await act(page, () => box.press("Enter"));
+  await expect(toasts(page)).toContainText(
+    "Not applied. Account claude-main max used: 120 is outside 0–100%. config.json is unchanged.");
+  await expect(box).toHaveValue("90%");
+  expectUnchanged(server.configPath, before);
+  await box.fill("abc");
+  await act(page, () => box.press("Enter"));
+  await expect(toasts(page)).toContainText(
+    'Not applied. Account claude-main max used: "abc" is not a number. config.json is unchanged.');
+  await expect(box).toHaveValue("90%");
+  expectUnchanged(server.configPath, before);
+});
+
+// An account's ceiling shows on the Profiles tab, on the cards of its
+// choices: next to the cap boxes, and after "No cap" on an uncapped one
+// (which the ceiling now holds too).
+test("max used shows on the account's choice cards", async ({ page }) => {
+  const box = maxBox(page, "claude-main");
+  await box.fill("95");
+  await act(page, () => box.press("Enter"));
+  await page.getByRole("link", { name: "Profiles", exact: true }).click();
+  const card = (n) => page.getByRole("group", { name: `Choice ${n}`, exact: true });
+  await expect(page.getByRole("link", { name: "coder", exact: true })).toHaveAttribute("aria-current", "true");
+  await expect(card(1).getByText("Account max used 95%", { exact: true })).toBeVisible();
+  await expect(card(4).getByText("No cap", { exact: true })).toBeVisible();
+  await expect(card(4).getByText("Account max used 95%", { exact: true })).toBeVisible();
+  await expect(card(2).getByText(/^Account max used/)).toHaveCount(0);
+  await expect(card(3).getByText(/^Account max used/)).toHaveCount(0);
+});

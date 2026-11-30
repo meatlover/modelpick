@@ -66,6 +66,24 @@ test("Accounts: add an account", async ({ page }) => {
   await expect(accountRows(page)).toHaveCount(8);
 });
 
+test("Accounts: max used is set, kept over a reload and cleared", async ({ page }) => {
+  await nav(page, "Accounts");
+  const box = () => page.getByRole("textbox", { name: "Max used for claude-main", exact: true });
+  await expect(box()).toHaveValue("");
+  await box().fill("95");
+  await act(page, () => box().press("Enter"));
+  await expect(box()).toHaveValue("95%");
+  await page.reload();
+  await nav(page, "Accounts");
+  await expect(box()).toHaveValue("95%");
+  await box().fill("");
+  await act(page, () => box().press("Enter"));
+  await expect(box()).toHaveValue("");
+  await page.reload();
+  await nav(page, "Accounts");
+  await expect(box()).toHaveValue("");
+});
+
 test("refresh shows a new age", async ({ page }) => {
   const age = usageRow(page, "claude-main").locator(".u-age");
   await expect(age).toHaveText("4 mins ago");

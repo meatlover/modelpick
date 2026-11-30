@@ -112,6 +112,14 @@ func seenChoice(tg string, view seen) arg {
 	}
 }
 
+// algorithm sets the algorithm of the group holding tg to name.
+func algorithm(tg, name string) step {
+	return func(t *testing.T, s web.State) opCall {
+		i, _ := find(t, s, tg)
+		return opCall{"group.algorithm", map[string]any{"profile": gp, "index": i, "expect": groupOf(t, s, tg), "value": name}}
+	}
+}
+
 func groupMove(tg string, to int) step {
 	return func(t *testing.T, s web.State) opCall {
 		i, _ := find(t, s, tg)

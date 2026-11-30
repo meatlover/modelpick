@@ -55,10 +55,12 @@ var ops = map[string]opFunc{
 	"group.create":         (*Demo).opGroupCreate,
 	"group.dissolve":       (*Demo).opGroupDissolve,
 	"group.move":           (*Demo).opGroupMove,
+	"group.algorithm":      (*Demo).opGroupAlgorithm,
 	"schedule.add":         (*Demo).opScheduleAdd,
 	"schedule.remove":      (*Demo).opScheduleRemove,
 	"schedule.paint":       (*Demo).opSchedulePaint,
 	"account.add":          (*Demo).opAccountAdd,
+	"account.set":          (*Demo).opAccountSet,
 	"account.remove":       (*Demo).opAccountRemove,
 }
 
@@ -185,8 +187,8 @@ func (d *Demo) opProfileRemove(a opArgs) error {
 }
 
 // opChoiceAdd copies the last choice's account, before a trailing position
-// that always wins (an uncapped choice, or a group with an uncapped member),
-// else last; with a.Group it adds a member to that group instead.
+// that always wins against it (see alwaysWins), else last; with a.Group it
+// adds a member to that group instead.
 func (d *Demo) opChoiceAdd(a opArgs) error {
 	p, err := d.profile(a.Profile)
 	if err != nil {
@@ -199,21 +201,37 @@ func (d *Demo) opChoiceAdd(a opArgs) error {
 	c := d.newChoice(p.Choices[last].Account)
 	at := len(p.Choices)
 	ps := positions(p.Choices)
-	if trailing := ps[len(ps)-1]; alwaysWins(p.Choices[trailing.start:trailing.end]) {
+	if trailing := ps[len(ps)-1]; d.alwaysWins(p.Choices[trailing.start:trailing.end], c) {
 		at = trailing.start
 	}
 	p.Choices = append(p.Choices[:at], append([]web.Choice{c}, p.Choices[at:]...)...)
 	return nil
 }
 
-// alwaysWins reports whether a position (its choices) has an uncapped one.
-func alwaysWins(position []web.Choice) bool {
-	for _, c := range position {
-		if c.Cap == nil {
+// alwaysWins reports whether a position (its choices) has an uncapped
+// member that passes whenever c would: one of an account without max_used,
+// or one of c's account and model (held to the ceiling, as c is). As the
+// live alwaysWins (app/opsprofile.go).
+func (d *Demo) alwaysWins(position []web.Choice, c web.Choice) bool {
+	for _, m := range position {
+		if m.Cap != nil {
+			continue
+		}
+		if d.maxUsed(m.Account) == nil || (m.Account == c.Account && m.Model == c.Model) {
 			return true
 		}
 	}
 	return false
+}
+
+// maxUsed is the named account's max_used; nil when unset or unknown.
+func (d *Demo) maxUsed(account string) *float64 {
+	for _, a := range d.accounts {
+		if a.Name == account {
+			return a.MaxUsed
+		}
+	}
+	return nil
 }
 
 // normalized makes nil list fields empty so a page's copy compares equal.
@@ -422,6 +440,39 @@ func (d *Demo) opAccountAdd(a opArgs) error {
 	d.accounts = append(d.accounts, acct)
 	d.relabel()
 	d.addAccountModels(acct)
+	return nil
+}
+
+// opAccountSet sets or clears max_used, with the real back end's refusals.
+func (d *Demo) opAccountSet(a opArgs) error {
+	i := -1
+	for k := range d.accounts {
+		if d.accounts[k].Name == a.Name {
+			i = k
+		}
+	}
+	if i < 0 {
+		return refuse("Unknown account %s", a.Name)
+	}
+	if a.Field != "max_used" {
+		return refuse("Account %s: unknown field %s", a.Name, a.Field)
+	}
+	text := strings.TrimSpace(string(a.Value))
+	if text == "null" {
+		d.accounts[i].MaxUsed = nil
+		return nil
+	}
+	if text == "" {
+		text = "nothing"
+	}
+	var v float64
+	if json.Unmarshal(a.Value, &v) != nil {
+		return refuse("Account %s max used: %s is not a number", a.Name, text)
+	}
+	if v < 0 || v > 100 {
+		return refuse("Account %s max used: %s is outside 0–100%%", a.Name, text)
+	}
+	d.accounts[i].MaxUsed = &v
 	return nil
 }
 

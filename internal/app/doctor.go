@@ -166,13 +166,13 @@ func checkFindings(f *findings, account string, fs []adapter.Finding) (hasErr bo
 }
 
 // loginExpiryFinding reports an account whose login (the refresh token, which
-// renewals never extend) has expired or expires within window. A zero expiry
-// is unknown, not a finding; a zero window turns the check off. It is machine
-// state like an adapter Check finding, so the editor's gate ignores it. The
-// message holds the absolute UTC time, never a relative one, because the UI
-// compares findings by subject and message.
+// renewals never extend) has expired. A zero expiry is unknown, not a finding;
+// a zero window turns the check off. It never warns about a login that is
+// about to expire. It is machine state like an adapter Check finding, so the
+// editor's gate ignores it. The message holds the absolute UTC time, never a
+// relative one, because the UI compares findings by subject and message.
 func loginExpiryFinding(f *findings, account, vendor string, expires, now time.Time, window time.Duration) {
-	if window <= 0 || expires.IsZero() {
+	if window <= 0 || expires.IsZero() || now.Before(expires) {
 		return
 	}
 	tool, ok := toolNames[vendor]
@@ -180,20 +180,12 @@ func loginExpiryFinding(f *findings, account, vendor string, expires, now time.T
 		tool = vendor
 	}
 	at := expires.UTC().Format("2006-01-02 15:04Z")
-	var sev, msg string
-	switch {
-	case !now.Before(expires):
-		sev, msg = sevError, "login expired "+at+"; renewal fails until you log in again in "+tool+" with this account"
-	case expires.Sub(now) <= window:
-		sev, msg = sevWarning, "login expires "+at+"; log in again in "+tool+" with this account before then"
-	default:
-		return
-	}
-	f.add(sev, account, msg)
+	msg := "login expired " + at + "; renewal fails until you log in again in " + tool + " with this account"
+	f.add(sevError, account, msg)
 	if f.fromCheck == nil {
 		f.fromCheck = map[findingKey]bool{}
 	}
-	f.fromCheck[findingKey{sev, account, msg}] = true
+	f.fromCheck[findingKey{sevError, account, msg}] = true
 }
 
 // groupCheckFindings replaces Check findings with the same severity and

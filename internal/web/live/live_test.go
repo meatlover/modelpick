@@ -326,10 +326,10 @@ func TestStateAccounts(t *testing.T) {
 	f := newFixture(t)
 	s := f.live().State()
 	keyFile := strings.Split(strings.Split(mustJSON(t, s.Accounts[3].Fields), `"key_file":"`)[1], `"`)[0]
-	want := `[{"name":"claude-main","vendor":"claude","fields":{"config_dir":"~/.claude"},"location":"~/.claude","source":"fake: claude-main"},` +
-		`{"name":"claude-secondary","vendor":"claude","fields":{"config_dir":"~/.claude-secondary"},"location":"~/.claude-secondary","source":"fake: claude-secondary"},` +
-		`{"name":"codex-main","vendor":"codex","fields":{"codex_home":"~/.codex"},"location":"~/.codex","source":"fake: codex-main"},` +
-		`{"name":"go-1","vendor":"opencode-go","fields":{"key_file":"` + keyFile + `","key_line":1},"location":"` + keyFile + `","source":"key line 1 of 1"}]`
+	want := `[{"name":"claude-main","vendor":"claude","fields":{"config_dir":"~/.claude"},"location":"~/.claude","source":"fake: claude-main","max_used":null},` +
+		`{"name":"claude-secondary","vendor":"claude","fields":{"config_dir":"~/.claude-secondary"},"location":"~/.claude-secondary","source":"fake: claude-secondary","max_used":null},` +
+		`{"name":"codex-main","vendor":"codex","fields":{"codex_home":"~/.codex"},"location":"~/.codex","source":"fake: codex-main","max_used":null},` +
+		`{"name":"go-1","vendor":"opencode-go","fields":{"key_file":"` + keyFile + `","key_line":1},"location":"` + keyFile + `","source":"key line 1 of 1","max_used":null}]`
 	if got := mustJSON(t, s.Accounts); got != want {
 		t.Errorf("accounts:\n got %s\nwant %s", got, want)
 	}

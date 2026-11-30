@@ -39,11 +39,18 @@ type configSettings struct {
 	LoginExpiryWarningDays float64 `json:"login_expiry_warning_days"`
 }
 
+// configAccount is an account's fields (as account_ref has them) and its
+// usage ceiling, when it has one.
+type configAccount struct {
+	adapter.Account
+	MaxUsed *float64 `json:"max_used,omitempty"`
+}
+
 type configOutput struct {
-	Settings  configSettings             `json:"settings"`
-	Accounts  map[string]adapter.Account `json:"accounts"`
-	Schedules json.RawMessage            `json:"schedules"`
-	Profiles  map[string][]any           `json:"profiles"`
+	Settings  configSettings           `json:"settings"`
+	Accounts  map[string]configAccount `json:"accounts"`
+	Schedules json.RawMessage          `json:"schedules"`
+	Profiles  map[string][]any         `json:"profiles"`
 }
 
 // configErrText is the text for a config load error. A config file that does
@@ -93,9 +100,16 @@ func runConfig(args []string, stdout, stderr io.Writer, d app.Deps) int {
 			DefaultCap:             cfg.Settings.DefaultCap,
 			LoginExpiryWarningDays: cfg.Settings.LoginExpiryWarning.Hours() / 24,
 		},
-		Accounts:  cfg.Accounts,
+		Accounts:  map[string]configAccount{},
 		Schedules: written.Schedules,
 		Profiles:  map[string][]any{},
+	}
+	for name, a := range cfg.Accounts {
+		ca := configAccount{Account: a}
+		if m, ok := cfg.MaxUsed[name]; ok {
+			ca.MaxUsed = &m
+		}
+		out.Accounts[name] = ca
 	}
 	for name, choices := range cfg.Profiles {
 		out.Profiles[name] = configItems(choices)

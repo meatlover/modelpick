@@ -32,7 +32,7 @@ var commandHelp = []cmdHelp{
 		"The effective configuration. No network."},
 	{[]string{"doctor"}, []string{"doctor [all]"}, "",
 		"Validates the config and everything it depends on. No usage calls, unless `all`."},
-	{[]string{"ui"}, []string{"ui [--port N] [--no-open]"}, "",
+	{[]string{"ui"}, []string{"ui [--port N] [--no-open] [--service] [--origin URL]"}, "",
 		"A local page to read usage and edit the config."},
 	{[]string{"version", "--version"}, []string{"version"}, "--version",
 		"The build: its tag (v0.2.0), else the commit's UTC date and hash (20261024-54fbf8)."},

@@ -76,10 +76,12 @@ var ops = map[string]opFunc{
 	"group.create":         opGroupCreate,
 	"group.dissolve":       opGroupDissolve,
 	"group.move":           opGroupMove,
+	"group.algorithm":      opGroupAlgorithm,
 	"schedule.add":         opScheduleAdd,
 	"schedule.remove":      opScheduleRemove,
 	"schedule.paint":       opSchedulePaint,
 	"account.add":          opAccountAdd,
+	"account.set":          opAccountSet,
 	"account.remove":       opAccountRemove,
 }
 

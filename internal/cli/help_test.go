@@ -78,7 +78,7 @@ func TestCommandHelpFirstLines(t *testing.T) {
 		"env":     "usage: modelpick env <profile> [--refresh]",
 		"ls":      "usage: modelpick ls [<account>…] [--refresh] [--json]",
 		"config":  "usage: modelpick config",
-		"ui":      "usage: modelpick ui [--port N] [--no-open]",
+		"ui":      "usage: modelpick ui [--port N] [--no-open] [--service] [--origin URL]",
 		"doctor":  "usage: modelpick doctor [all]",
 		"version": "usage: modelpick version",
 		"help":    "usage: modelpick help [<command>]",

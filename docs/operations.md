@@ -11,7 +11,7 @@ logins are renewed, and what each `doctor` message means. Install it first
 | Path | modelpick | Holds |
 |---|---|---|
 | The config file (see [location](configuration.md)) | reads; `ui` writes it | Accounts, schedules, profiles. Never a secret. |
-| `~/.cache/modelpick/` (or `$XDG_CACHE_HOME/modelpick/`) | reads and writes; created `0700` | One `<account>.json` state file (`0600`) and one `<account>.lock` per account; removing an account in the UI deletes both, a hand edit leaves them (safe to delete). While `modelpick ui` runs, `ui.json` (`0600`); after its first edit, `config.before-ui.json` (`0600`). |
+| `~/.cache/modelpick/` (or `$XDG_CACHE_HOME/modelpick/`) | reads and writes; created `0700` | One `<account>.json` state file (`0600`) and one `<account>.lock` per account; removing an account in the UI deletes both, a hand edit leaves them (safe to delete). Once `modelpick ui` has run, `ui-token` (`0600`); while it runs, `ui.json` (`0600`); after its first edit, `config.before-ui.json` (`0600`). |
 | A temporary directory `modelpick-renew-*` | creates and removes | Empty. A Claude renewal runs `claude` in it, so it finds no project files. Removed when the renewal ends. |
 | Claude: Keychain item `Claude Code-credentials[-<8 hex>]`, else `<config_dir>/.credentials.json` | reads only | The Claude Code login. |
 | Codex: `<codex_home>/auth.json`, `<codex_home>/models_cache.json` | reads only | The Codex login; the model list. |
@@ -76,7 +76,7 @@ When each command calls:
 
 | Command | Usage calls |
 |---|---|
-| `pick <profile>`, `env <profile>` | Only for accounts whose capped choice is reached, at most one per account per floor. Uncapped and skipped choices never trigger one. |
+| `pick <profile>`, `env <profile>` | Only for accounts whose capped choice, or any choice of an account with `max_used`, is reached, or whose member a reached `most_left_per_hour` group ranks, at most one per account per floor. Skipped choices, and uncapped choices of an account without `max_used` outside such a group, never trigger one. |
 | `pick` (no profile) | Each account any profile reaches, read at most once for the whole table, subject to the floor. |
 | `ls [<account>…]` | The named accounts, or every account, subject to the floor. |
 | `ls models`, `config`, `doctor` | None. |
@@ -137,7 +137,7 @@ To force the next call without `--refresh`, delete that account's state file:
 ## The UI: `modelpick ui`
 
 ```
-modelpick ui [--port N] [--no-open]
+modelpick ui [--port N] [--no-open] [--service] [--origin URL]
 ```
 
 `modelpick ui` serves a page for reading usage and editing the config file. It
@@ -148,20 +148,114 @@ browser unless you pass `--no-open`. Ctrl-C or SIGTERM stops it.
 - `--port N` listens on port N. Without it, modelpick takes the previous run's
   port when it is free, else any free port.
 - **One instance per user.** `<cache>/ui.json` holds the running instance's
-  pid, port and token. A second `modelpick ui` that finds that instance alive
-  and answering prints and opens its URL and exits 0, whatever `--port` says.
-  A clean exit removes the file. Two `modelpick ui` started at the same moment
-  can both serve; the one that wrote `ui.json` last is the one later starts
-  reuse.
+  pid, port, token and `--origin`. A second `modelpick ui` asks that port,
+  with that token, which process answers and whether it is up to date (the
+  headers of [`/api/ping`](#what-protects-the-page)). With `--port N` it also
+  asks port N with the token in `ui-token`, so an instance is found even when
+  `ui.json` was deleted or names another port. Then:
+  - **up to date**: prints and opens its URL (both URLs when it has an
+    `--origin`) and exits 0, whatever `--port` says;
+  - **its executable was replaced, and it is not a service**: prints
+    `modelpick ui: stopping pid <pid> on port <port> (SIGTERM): its modelpick
+    was replaced on disk`, waits up to 10 s for it to exit and free its port,
+    and serves on that port (`--port` wins). If an up-to-date instance takes
+    the port meanwhile (launchd restarted one), it reuses that one instead. If
+    the old one does not exit, it says so and exits 1; it never sends SIGKILL;
+  - **its executable was replaced, and it is a service**: leaves it alone and
+    waits up to 30 s for the service to restart with the new executable (it
+    does that by itself, below), then reuses it; otherwise it exits 1 and
+    says to restart the service.
+
+  Only the pid that answered (`X-Modelpick-Pid`) is ever signalled, never one
+  merely recorded in `ui.json`, so a pid since reused by another program is
+  never touched. An instance of a modelpick from before these headers counts
+  as replaced; it has a token of its own, so its answer names the pid
+  `ui.json` recorded for it. A clean exit removes the file. Two `modelpick ui` started at
+  the same moment can both serve; the one that wrote `ui.json` last is the
+  one later starts reuse.
+- **The token** is made once and kept in `<cache>/ui-token` (`0600`), so the
+  page's cookie and a saved `?t=` link keep working after a restart or an
+  upgrade. A file that is not 64 hex digits, or that others can read, is
+  replaced by a new token. Delete the file and restart the UI to change it.
 - **A newer install.** If `modelpick` is replaced on disk while the UI runs
   (for example by the autodeploy hook after a merge), the running UI keeps the
   old code. It re-checks its own executable file each time the page reads its
   state; once the file is gone, or is a different file, size or modification
   time than at start, the page shows a grey note,
-  `A newer modelpick is installed`, for the rest of that run. Stop it with
-  Ctrl-C where you ran `modelpick ui` and run `modelpick ui` again. Nothing is
-  locked: edits keep working while the note shows. If the executable cannot be
-  checked, no note appears.
+  `A newer modelpick is installed`, for the rest of that run. Run
+  `modelpick ui` again: it replaces the old instance on the same port, and the
+  page, reloaded, keeps working with the same token. Nothing is locked: edits
+  keep working while the note shows. If the executable cannot be checked, no
+  note appears.
+
+### Running it as a service
+
+`modelpick ui --service` is for a service manager that restarts it (launchd's
+`KeepAlive`, systemd's `Restart=always`). It never reuses another instance:
+one that answers, at the port in `ui.json` or at `--port`, is stopped as
+above, and it then listens on `--port`; a port still taken after 10 s is
+exit 1, for the manager to try again. Every 10 s it checks its own
+executable, and once that is replaced it prints
+`modelpick ui: the modelpick executable was replaced on disk; exiting so it
+restarts with the new one` to stderr and exits 0, so an upgrade needs no
+restart by hand. Until then the page's note shows as usual.
+
+Its output usually goes to a log file, so it prints its URLs without the
+token, then `modelpick ui: the token is in <cache>/ui-token; run modelpick
+ui for the URL with it`. A plain `modelpick ui` reuses the service and
+prints both URLs with the token.
+
+[examples/launchd/com.example.modelpick-ui.plist](../examples/launchd/com.example.modelpick-ui.plist)
+runs it on macOS:
+
+```
+modelpick ui --service --port 8793 --origin https://modelpick.example.com --no-open
+```
+
+with `KeepAlive`, a `ThrottleInterval` of 10 s, your home as the working
+directory and its output in `~/Library/Logs/modelpick-ui.log`. Replace
+`/Users/you` in it with your home directory (launchd does not expand `~`),
+copy it to `~/Library/LaunchAgents/` and load it with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.modelpick-ui.plist`.
+
+**Its environment.** launchd does not read your shell profile; the service
+gets only the plist's `EnvironmentVariables`. modelpick looks up `claude`,
+`codex` and `opencode` on `PATH` (for `doctor`, model lists and a Claude
+renewal), and its usage calls honor `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`
+and `NO_PROXY`. So set `PATH` to include the directories those tools are in
+(`command -v opencode` shows one), and copy the proxy variables when your
+shell sets them. The example keeps `127.0.0.1` and `localhost` in
+`NO_PROXY`.
+
+**Upgrading to this version.** A service from before the ping headers
+answers without them, so the first plain `modelpick ui` after the upgrade
+counts it as replaced and not a service: it stops it (SIGTERM) and serves on
+its port. launchd then starts the service again with the new executable,
+and that service stops the plain instance that took its port in the gap and
+serves there itself. Run `modelpick ui` once more for its URL. This happens
+once; afterwards the service restarts itself on every upgrade. The same goes
+for any plain instance on the service's port when the service (re)starts:
+the service always takes the port over.
+
+**Behind a reverse proxy.** The service still listens on `127.0.0.1` only. A
+proxy on the same machine can serve it at a name of its own: pass that URL as
+`--origin` and have the proxy forward the browser's `Host` and `Origin`
+unchanged. The page then accepts `Host` equal to the URL's host (and port,
+if it has one), in any case, and `Origin` equal to the URL exactly, besides
+the loopback ones. In nginx, `proxy_set_header Host $host;` works for the
+default port (an `https` URL without a port); `$host` drops the port, so for
+a URL with a port use `proxy_set_header Host $http_host;`. Anyone who can
+reach the proxy and has the token can change your config, so limit the proxy
+to trusted networks (a VPN, localhost).
+
+**The token in proxy logs.** The token is long-lived (below), and the
+`?t=<token>` link passes through the proxy, which may write it to its access
+log. Log `$uri` rather than `$request_uri` (a `log_format` of your own), or
+turn the access log off for this host (`access_log off;`). The page sends
+`Referrer-Policy: no-referrer`, so the token never leaves in a `Referer`. To
+change the token, delete `<cache>/ui-token` and restart the service
+(`launchctl kickstart -k gui/$(id -u)/com.example.modelpick-ui`); old
+links and cookies then stop working.
 
 ### What protects the page
 
@@ -170,16 +264,25 @@ printed, may use it:
 
 - It listens on `127.0.0.1` only.
 - **Host**: a request whose `Host` is not `127.0.0.1:<port>` or
-  `localhost:<port>` is refused (`403`), which stops DNS rebinding.
-- **Origin**: a request that carries an `Origin` must come from that same
-  address; a request other than `GET` or `HEAD` must carry one (`403`).
-- **Token**: each run makes a new random 32-byte token. `GET /?t=<token>`
-  sets it as an `HttpOnly`, `SameSite=Strict` cookie named for the port and
-  redirects to `/`; every other request needs that cookie (`401`). The token
-  in the URL is accepted only there and by the single-instance check.
+  `localhost:<port>` (or, with `--origin URL`, URL's host and port) is
+  refused (`403`), which stops DNS rebinding.
+- **Origin**: a request that carries an `Origin` must come from one of those
+  addresses (with `--origin`, exactly `URL` without a trailing `/`); a
+  request other than `GET` or `HEAD` must carry one (`403`).
+- **Token**: a random 32-byte token, made once and kept in `<cache>/ui-token`
+  (`0600`). `GET /?t=<token>` sets it as an `HttpOnly`, `SameSite=Strict`
+  cookie named for the port and redirects to `/`; every other request needs
+  that cookie (`401`). The token in the URL is accepted only there and by the
+  single-instance check, `GET /api/ping?t=<token>`, whose `204` carries
+  `X-Modelpick-Binary-Replaced` and `X-Modelpick-Service` (`true` or
+  `false`) and `X-Modelpick-Pid`; a refused ping carries none of them.
+  Through an `https` `--origin` the cookie is also `Secure`; on the loopback
+  URL, plain `http`, it is not. The token does not change until you delete
+  `ui-token` (see [the token in proxy logs](#running-it-as-a-service)).
 - **Headers**: every response carries
   `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`,
-  `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. An edit's
+  `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and
+  `Referrer-Policy: no-referrer`. An edit's
   request body is limited to 1 MiB.
 
 The page shows readings and model names, never a credential.
@@ -229,8 +332,9 @@ Profiles tab can group them (the file form is in the
   models** (Cancel or Esc backs out). The group appears at the first ticked
   choice's place and the others join it in their order. The button is there
   only while two or more choices are outside groups.
-- A group is a frame around its members, numbered `2a`, `2b`, with the header
-  `algorithm: random` and **Stop load balancing**, which turns the members
+- A group is a frame around its members, numbered `2a`, `2b`, with an
+  **algorithm** menu in its header (`most_left_per_hour` or `random`; a new
+  group starts `random`) and **Stop load balancing**, which turns the members
   back into plain choices in place. **+ Add Model** at the bottom of the frame
   adds a member, preferring an account the group does not use yet.
 - Drag a choice into or out of the frame, or a whole group among the
@@ -240,6 +344,17 @@ Profiles tab can group them (the file form is in the
 - A group left with one member (a removal, a drag out, a removed account) is
   dissolved and the member stays as a plain choice; with none it is gone. The
   file never holds a one-member group.
+
+**Account ceiling.** Each row of the Accounts tab has a **Max used** box: the
+account's [`max_used`](configuration.md#accounts), shown as `95%`, or empty
+with `none` when it has no ceiling. Type a number (`95`, `95%`, a fraction
+such as `92.5`) and press Enter or leave the box to save it; empty the box to
+clear the ceiling; Esc puts the saved value back. A value outside 0–100, or
+one that is not a number, is refused with the reason
+(`Account claude-main max used: 120 is outside 0–100%`) and the box shows the
+saved value again. On the Profiles tab, every card of such an account says
+`Account max used 95%` after its cap boxes, or after `No cap` on an uncapped
+choice, which the ceiling holds too.
 
 **The first write reformats the file.** The UI writes canonical JSON: 2-space
 indent, top-level keys in the order `version, settings, accounts, schedules,
@@ -274,8 +389,8 @@ exit 130 and cancels a renewal in progress.
 
 Once the refresh token itself has expired, log in again: `/login` in Claude
 Code (`CLAUDE_CONFIG_DIR=<config_dir> claude`), or `codex login`
-(`CODEX_HOME=<codex_home>`). For Claude, `doctor` warns
-`login_expiry_warning_days` before that happens.
+(`CODEX_HOME=<codex_home>`). For Claude, `doctor` reports the expired
+login as an error unless `login_expiry_warning_days` is 0.
 
 ## Routine tasks
 
@@ -325,15 +440,15 @@ a value. A test checks that every message `doctor` can print has a row.
 | `credential unreadable (<source>): <error>` | The login exists but cannot be read or is not in the expected shape, or the Keychain lookup failed or timed out. | Log in again with the tool. On macOS, look for a Keychain permission prompt. |
 | `token expired — the next usage call asks Claude Code to renew it; if that fails, log in again with /login` | The Claude access token is past its expiry. A warning. | Nothing yet: the next due call renews it. If `renewal failed: <reason>` shows, use `/login` in Claude Code. |
 | `token expired — the next usage call asks Codex to renew it; if that fails, run codex login` | The same for Codex. | Nothing yet. If renewal fails, run `codex login`. |
-| `login expires <time>; log in again in Claude Code with this account before then` | The Claude refresh token, which renewal never extends, expires within `login_expiry_warning_days`. `<time>` is UTC. A warning. | Log in again (`/login`) with this account before then. |
-| `login expired <time>; renewal fails until you log in again in Claude Code with this account` | The refresh token has expired. An error, but it does not block config edits in the UI. | Log in again (`/login`) with this account. |
+| `login expired <time>; renewal fails until you log in again in Claude Code with this account` | The refresh token has expired. An error unless `login_expiry_warning_days` is 0, but it does not block config edits in the UI. | Log in again (`/login`) with this account. |
 | `cannot list models, thinking values not checked: <reason>` | The account's model list could not be read, so `doctor` cannot check its thinking values. For a Codex account never used, the reason is `codex: <codex_home>/models_cache.json not found; run codex once to create it`. | Run `codex` once with that `CODEX_HOME`, or fix what the reason names. When `opencode models` fails, the reason ends with OpenCode's own last error line, for example `opencode-go: opencode models exited with status 1: error: …`. |
 | `model <m> not offered by <account>` | The model is not in the account's model list. A warning: the list may be out of date. | Check `modelpick ls models`. |
 | `thinking "<x>" not supported by <model> (supported: <values>)` | The thinking value is not one the model takes. | Use one of the listed values, or `null`. |
 | `<account>: account reports <n> windows (<lengths>), cap has <m> values; ignored the last <k>` | The cap array has more values than the account's last reading has windows. A shorter array is fine. | Drop the extra values; positions are in [this order](configuration.md#caps). |
 | `<account>: unrecognised window "<label>" capped at default_cap <cap>` | A window of unknown length; it always uses `default_cap`. | Nothing; report it if the vendor added a window. |
-| `profile <p>, choice <i>: never picked, choice <j> always wins first` | Choice j comes earlier and is usable whenever choice i is (uncapped, or the same account and model with caps at least as high), so i can never be picked. For a group, a later position is covered when, at every minute it can run, some member of an earlier group outranks it; a group is covered when each of its members is. | Reorder or remove a choice, narrow choice j's schedule, or give an uncapped member a cap. |
-| `profile <p>, choice 2b: same as choice 2a; doubles its chance in the load balancing group` | Two members of a group have the same account, model and thinking. | Remove one, or change its model. |
+| `profile <p>, choice <i>: never picked, choice <j> always wins first` | Choice j comes earlier and is usable whenever choice i is, so i can never be picked. That is when j is uncapped on an account without `max_used`, or j and i are the same account and model and, window by window, j's limit is at least i's. A limit is the cap element (`"default"` or a missing position read as `default_cap`); an uncapped choice of an account with `max_used` has `max_used` on every window. j's limit is at least i's when it is fixed and at or above the account's `max_used` (i is held to the ceiling there too, pace caps included), or else when both are fixed or both pace and j's is at least as high. A pace cap is not compared with a fixed one in any other case. For a group, a later position is covered when, at every minute it can run, some member of an earlier group outranks it; a group is covered when each of its members is. | Reorder or remove a choice, narrow choice j's schedule, or give an uncapped member a cap. |
+| `profile <p>, choice 2b: same as choice 2a; doubles its chance in the load balancing group` | Two members of a `random` group have the same account, model and thinking. | Remove one, or change its model. |
+| `profile <p>, choice 2b: same as choice 2a; picked only when 2a is skipped` | Two members of a `most_left_per_hour` group have the same account, model and thinking. They score the same and ties go to file order, so 2b is picked only when 2a is skipped. | Remove one, or change its model. |
 | `schedule <name>: empty` | The schedule has no days and no hours (as the UI creates it), so it never matches. | Paint its hours in the UI, or fill in `days` and `utc`. |
 | `last usage reading failed: <error>` | The last usage call for this account failed and no reading has replaced it. Not shown while a `Retry-After` holds or when another finding names the cause. | Read the error; it is one of the call errors below. |
 | `cannot read stored usage: <error>` | The account's state file cannot be read. `doctor all` still calls, which rewrites it. | Check permissions on the cache directory, or delete the file. |
@@ -368,7 +483,9 @@ passed over in `skipped`, with the reason; see
 **Why is usage "unknown" instead of 0%?** A reading that failed or that
 modelpick could not understand says nothing about how much is left. Treating
 it as 0% would pick an exhausted account. Give the profile an uncapped last
-choice so it always has an answer.
+choice so it always has an answer, on an account without
+[`max_used`](configuration.md#accounts): an uncapped choice of an account with
+`max_used` reads usage too, and is skipped when it is unknown.
 
 **Does modelpick start Claude Code, Codex or OpenCode?** Only to list
 models, read the Claude version, or renew an expired login, as listed under

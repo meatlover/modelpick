@@ -3,6 +3,7 @@ package demo
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -352,6 +353,32 @@ func (d *Demo) opGroupDissolve(a opArgs) error {
 	out := append([]web.Choice{}, p.Choices...)
 	for i := g.start; i < g.end; i++ {
 		out[i].Group, out[i].LoadBalance = 0, nil
+	}
+	p.Choices = normalizeGroups(out)
+	return nil
+}
+
+// opGroupAlgorithm sets the algorithm of the group a.Index names to
+// a.Value, one of the algorithms the state lists.
+func (d *Demo) opGroupAlgorithm(a opArgs) error {
+	p, err := d.profile(a.Profile)
+	if err != nil {
+		return err
+	}
+	g, err := findGroup(p, a.Index, a.Expect)
+	if err != nil {
+		return err
+	}
+	var name string
+	if json.Unmarshal(a.Value, &name) != nil {
+		return refuse("Bad arguments for group.algorithm")
+	}
+	if !slices.Contains(d.algorithms, name) {
+		return refuse("Unknown load balancing algorithm %q", name)
+	}
+	out := append([]web.Choice{}, p.Choices...)
+	for i := g.start; i < g.end; i++ {
+		out[i].LoadBalance = str(name)
 	}
 	p.Choices = normalizeGroups(out)
 	return nil

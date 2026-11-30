@@ -33,18 +33,23 @@
 //  10. While ReadOnly != "", every op is refused; State still has non-null
 //     lists and a sha256.
 //  11. No null list; only cap, thinking, scope, resets_at,
-//     reading_age_seconds and load_balance may be null (the server also
-//     normalises).
+//     reading_age_seconds, load_balance and max_used may be null (the
+//     server also normalises).
 //  12. Accounts, schedules, profiles and usage rows are sorted by name.
 //  13. Conflict is HTTP 409 (the page reloads); 200 carries the new
 //     sha256; refresh answers the account's full row whatever the call's
 //     outcome, which its state carries (expired token, rate-limited until,
 //     error: …).
 //  14. GET /api/ping answers 204 (also with ?t=<token> and no cookie);
-//     any 401 reads as stopped.
+//     any 401 reads as stopped. The 204 carries HeaderBinaryReplaced and
+//     HeaderService ("true" or "false"); an unauthenticated ping (401, 403)
+//     carries neither.
 //  15. Account.Fields holds locator keys only (config_dir, codex_home,
 //     key_file, key_line as a number), as written; Location and Source are
-//     display strings. No response ever holds a credential.
+//     display strings. No response ever holds a credential. Account
+//     .MaxUsed is the account's usage ceiling (max_used), null for none;
+//     account.set {name, field: "max_used", value} sets it (a number
+//     0–100) or clears it (null), and is refused for any other field.
 //  16. A model whose Thinking is [] takes a null choice thinking.
 //  17. Times are RFC 3339 UTC; resets_at is "" when unknown.
 //  18. `POST /api/doctor/all` runs every check, including at most one usage
@@ -78,12 +83,21 @@
 //     - group.dissolve {profile, index, expect}: members turn plain in place.
 //     - group.move {profile, index, expect, to}: to counts positions
 //     without the group (0 … that count); the group goes before it.
+//     - group.algorithm {profile, index, expect, value}: every member
+//     takes value, a name in .algorithms. A group not found is refused as
+//     for group.dissolve; then a value that is not a string, "Bad
+//     arguments for group.algorithm"; then an unknown name, "Unknown load
+//     balancing algorithm %q".
 //     - choice.add {profile, group?, group_expect?}: with group (any
 //     member's index; group_expect required) a member is appended to that
 //     group on the first unused account of the last member's vendor, else
 //     of any vendor, else the last member's; without, a plain choice goes
-//     before a trailing position that always wins (an uncapped choice, or
-//     a group with an uncapped member), else last.
+//     before a trailing position that always wins against it, else last.
+//     A position always wins when it has an uncapped choice (plain or a
+//     member) of an account without max_used, or of the new choice's
+//     account and model when that account has max_used: an uncapped choice
+//     is then held to the ceiling, so a choice of another model or account
+//     can still be picked after it.
 //     - choice.move {profile, from, to, expect, member_of?, group?,
 //     group_expect?}: member_of is the moved member's own group; group and
 //     group_expect the destination's. Without group the card ends plain and
@@ -99,6 +113,20 @@
 package web
 
 import "encoding/json"
+
+// The headers of an authenticated GET /api/ping (contract item 14), which
+// `modelpick ui` reads to decide whether to reuse a running instance.
+const (
+	// HeaderBinaryReplaced is "true" once the executable the instance runs
+	// was replaced on disk, else "false".
+	HeaderBinaryReplaced = "X-Modelpick-Binary-Replaced"
+	// HeaderService is "true" when the instance runs with --service, else
+	// "false".
+	HeaderService = "X-Modelpick-Service"
+	// HeaderPid is the instance's process id, so a caller signals only the
+	// process that answered (every instance of a user shares the token).
+	HeaderPid = "X-Modelpick-Pid"
+)
 
 // State is GET /api/state.
 type State struct {
@@ -127,6 +155,8 @@ type Account struct {
 	Fields   map[string]any `json:"fields"`
 	Location string         `json:"location"`
 	Source   string         `json:"source"`
+	// MaxUsed is the account's usage ceiling in percent; null = none.
+	MaxUsed *float64 `json:"max_used"`
 }
 
 // Model is one model an account offers.

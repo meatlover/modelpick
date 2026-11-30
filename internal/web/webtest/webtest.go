@@ -72,6 +72,7 @@ func Run(t *testing.T, h Harness) {
 		{"GroupScenarios", groupScenarios},
 		{"GroupMemberAccount", memberAddAccount},
 		{"AddCopilotAccount", addCopilot},
+		{"AccountMaxUsedRoundTrip", maxUsedRoundTrip},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) { c.run(t, h) })
@@ -140,7 +141,7 @@ func mustRefuse(t *testing.T, err error, what string) web.Refused {
 
 // nullable are the keys whose null means something (contract 11).
 var nullable = map[string]bool{"cap": true, "thinking": true, "scope": true,
-	"resets_at": true, "reading_age_seconds": true, "load_balance": true}
+	"resets_at": true, "reading_age_seconds": true, "load_balance": true, "max_used": true}
 
 // nullPaths lists every JSON null in v outside the nullable keys.
 func nullPaths(t *testing.T, v any) []string {
@@ -445,10 +446,13 @@ func everyOp(t *testing.T, s web.State) []opCall {
 		{"group.create", map[string]any{"profile": p, "indexes": []int{i, i}, "expects": []web.Choice{c, c}}},
 		{"group.dissolve", map[string]any{"profile": p, "index": i, "expect": map[string]any{"load_balance": "random", "choices": []web.Choice{c}}}},
 		{"group.move", map[string]any{"profile": p, "index": i, "to": 0, "expect": map[string]any{"load_balance": "random", "choices": []web.Choice{c}}}},
+		{"group.algorithm", map[string]any{"profile": p, "index": i, "value": "random",
+			"expect": map[string]any{"load_balance": "random", "choices": []web.Choice{c}}}},
 		{"schedule.add", map[string]any{"name": "wt-new"}},
 		{"schedule.paint", map[string]any{"name": sched, "cells": [][2]int{{1, 2}}, "on": true}},
 		{"account.add", map[string]any{"name": "wt-new", "vendor": "claude",
 			"fields": map[string]any{"config_dir": "~/.wt"}}},
+		{"account.set", map[string]any{"name": s.Accounts[0].Name, "field": "max_used", "value": 95}},
 		{"choice.remove", with(nil)},
 		{"schedule.remove", map[string]any{"name": sched, "force": true}},
 		{"profile.remove", map[string]any{"name": p}},

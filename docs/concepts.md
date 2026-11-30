@@ -69,6 +69,12 @@ read, so it is usable even when usage is unknown, which makes it a good last
 choice. A capped choice whose usage is unknown is skipped; unknown is never
 read as 0%.
 
+An account can also have a **ceiling**, `max_used`: every choice of that
+account, in every profile, is blocked while any window is at or over it, on
+top of its own cap. A choice is usable only when both hold. A choice with no
+`cap` key on such an account is held to the ceiling alone, so its usage is
+read like a capped choice's.
+
 ## Schedules
 
 A **schedule** is a named set of days and UTC hours, for example a provider's
@@ -83,16 +89,21 @@ anything else, so a choice skipped by a schedule never causes a usage call.
 ## Load balancing groups
 
 A **group** is several choices that share one position. When `pick` reaches a
-group, it checks the schedules and credentials of every member, shuffles the
-members that pass, and tries them in that order with their caps. The first
-usable member is picked. Consecutive picks therefore spread over, say, three
-OpenCode Go keys instead of draining the first one. If no member is usable,
-the walk goes on to the next position.
+group, it checks the schedules and credentials of every member, then lets the
+group's algorithm choose among the members that pass. With `random` it
+shuffles them and tries them in that order with their caps; the first usable
+member is picked, so consecutive picks spread over, say, three OpenCode Go
+keys instead of draining the first one. With `most_left_per_hour` it applies
+every member's caps, then picks the usable member with the most quota left
+per hour until its longest window resets (see the
+[configuration guide](configuration.md#load-balancing-groups)). If no member
+is usable, the walk goes on to the next position.
 
-Only the members the shuffle reaches have their usage read. `skipped` lists a
-group's members in file order whatever the shuffle did, and because the
-credential check runs on every member first, a broken login gives
-`ok_with_errors` on every run, not only when the shuffle happens to try it.
+With `random`, only the members the shuffle reaches have their usage read;
+`most_left_per_hour` reads every member's. `skipped` lists a group's members
+in file order whatever the algorithm did, and because the credential check
+runs on every member first, a broken login gives `ok_with_errors` on every
+run, not only when the shuffle happens to try it.
 
 ## How `pick` walks a profile
 
@@ -105,7 +116,7 @@ at the first that fails:
 3. The account's login is missing or unreadable (a local check, no network):
    skipped, `credential missing (see errors)`. An *expired* login passes this
    step; the usage call renews it.
-4. No `cap`: picked.
+4. No `cap`, and the account has no `max_used`: picked.
 5. The account's reading is unknown: skipped, `usage unknown (see errors)`.
    A reading with no window that applies to this model is skipped as
    `usage unknown (no windows reported)`.
@@ -115,11 +126,16 @@ at the first that fails:
    `7d window 44% >= pace 40% (day 3.5 of 7, -10)`. A `pace-N` or `pace+0`
    cap on a window with no reset time cannot be judged and blocks:
    `7d window has no reset time; pace-10 cannot be judged`.
-7. Otherwise: picked.
+7. The account has `max_used` and any window is at or over it: skipped, for
+   example `7d window 96% >= max_used 95`. This applies to choices without
+   a `cap` too; when step 6 already blocks, its reason is the one given.
+8. Otherwise: picked.
 
-An account's usage is read only when a capped choice reaches step 5, and at
-most once per pick, so a profile that is answered by its first choice reads
-at most one account.
+An account's usage is read only when a capped choice, or any choice of an
+account with `max_used`, reaches step 5, or a `most_left_per_hour` group
+ranks its member, and at most once per pick, so a profile that is answered by
+its first choice reads at most one account (every member's, when that choice
+is a `most_left_per_hour` group).
 
 The answer is one JSON object:
 
@@ -147,9 +163,9 @@ happens only when the last good reading is older than the floor, and a failed
 one is tried again at most once per floor.
 
 The refresh token behind a Claude login also expires, at a date fixed when you
-logged in, and renewal never extends it. `doctor` warns
-`login_expiry_warning_days` (7 by default) before that date and reports an
-error once it has passed; from then on only logging in again helps.
+logged in, and renewal never extends it. `doctor` reports an error once that
+date has passed, unless `login_expiry_warning_days` (7 by default) is 0; from
+then on only logging in again helps. It does not warn before the date.
 
 ## A worked example
 

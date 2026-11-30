@@ -1,12 +1,16 @@
 // Accounts tab: the Add account form above the account list. account.add and
 // account.remove are single ops; a refusal toasts (api.js) and leaves the
-// typed values and the list as they were.
+// typed values and the list as they were. Each row's Max used box edits the
+// account's usage ceiling (account.set field max_used) the way the Global
+// default cap box is edited (profiles.js): Enter or leaving it saves, Escape
+// puts the stored value back, and a refusal toasts and shows the stored value.
 import { h, clear, removeIcon } from "./dom.js";
 import { store, sendOp } from "./api.js";
 import { currentTab } from "./header.js";
 import { accountErrorSet } from "./subjects.js";
 import { confirmDialog } from "./notice.js";
 import { removalPlan } from "./removal.js";
+import { maxText, maxArg } from "./maxused.js";
 
 export const uses = ["state", "doctor"];
 
@@ -33,6 +37,9 @@ let busy = false;
 // without a draft shows its default, which follows the accounts as they change.
 let vendor = "opencode-go";
 let drafts = {};
+// maxDrafts: account name → the Max used text being typed; an account
+// without one shows its stored max_used.
+let maxDrafts = {};
 
 function listen() {
   if (listening) return;
@@ -183,6 +190,46 @@ function addForm(accounts) {
     h("button", { type: "submit", class: "btn btn-lg btn-outline", "data-key": "add" }, "Add")));
 }
 
+// ---------- max used ----------
+
+// afterBlur runs fn once a blur has settled, unless the input was removed
+// by a repaint (its draft then lives on in the rebuilt input).
+function afterBlur(el, fn) {
+  setTimeout(() => {
+    if (el.isConnected && el.value !== el.dataset.sent) fn();
+  }, 0);
+}
+
+// commitMax saves the typed ceiling. The stored value sends nothing; the
+// repaint then shows it as stored ("95" shows "95%").
+async function commitMax(el, a) {
+  el.dataset.sent = el.value;
+  const value = maxArg(el.value);
+  delete maxDrafts[a.name];
+  if (value === (a.max_used ?? null)) {
+    if (el.value !== maxText(a.max_used)) paint();
+    return;
+  }
+  const r = await sendOp("account.set", { name: a.name, field: "max_used", value });
+  if (!r.ok) paint(); // the toast says why; the box shows the stored value
+}
+
+function maxInput(a) {
+  const draft = maxDrafts[a.name];
+  return h("input", { type: "text", class: "input a-max", inputmode: "decimal", placeholder: "none",
+    "aria-label": `Max used for ${a.name}`, "data-key": `max-${a.name}`, autocomplete: "off",
+    value: draft !== undefined ? draft : maxText(a.max_used),
+    onInput: (e) => { maxDrafts[a.name] = e.target.value; },
+    onKeyDown: (e) => {
+      if (e.key === "Enter") commitMax(e.target, a);
+      if (e.key === "Escape") {
+        delete maxDrafts[a.name];
+        paint();
+      }
+    },
+    onBlur: (e) => afterBlur(e.target, () => commitMax(e.target, a)) });
+}
+
 // ---------- list ----------
 
 async function remove(accounts, i) {
@@ -208,6 +255,8 @@ function row(accounts, i, red) {
     h("div", { class: "a-where" },
       h("span", { class: "mono a-loc" }, a.location),
       h("span", { class: "a-src" }, a.source)),
+    h("div", { class: "a-max-cell" }, h("span", { class: "a-max-label", "aria-hidden": "true" }, "Max used"),
+      maxInput(a)),
     h("div", { class: "a-act" },
       h("button", { type: "button", class: "btn btn-remove", "aria-label": `Remove account ${a.name}`,
         "data-key": `rm-${a.name}`, onClick: () => remove(accounts, i) }, removeIcon(), "Remove")));
@@ -216,7 +265,8 @@ function row(accounts, i, red) {
 function list(accounts, red) {
   return h("div", { class: "panel a-list" },
     h("div", { class: "a-head", "aria-hidden": "true" },
-      h("span", {}, "Account"), h("span", {}, "Vendor"), h("span", {}, "Login location"), h("span", {})),
+      h("span", {}, "Account"), h("span", {}, "Vendor"), h("span", {}, "Login location"),
+      h("span", {}, "Max used"), h("span", {})),
     h("ul", { class: "a-rows", "aria-label": "Accounts" }, accounts.map((_, i) => row(accounts, i, red))));
 }
 

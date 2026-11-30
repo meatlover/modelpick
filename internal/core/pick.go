@@ -38,8 +38,10 @@ type Shuffle = func(n int, swap func(i, j int))
 // Pick walks the profile's positions in order (spec §7) and returns the first
 // usable choice; at a load balancing group it lets the group's algorithm pick
 // a usable member (load balancing spec §5). Each account's usage is read at
-// most once, and only when a capped choice reaches that step. shuffle is the
-// groups' random source; nil means rand.Shuffle.
+// most once, and only when a capped choice, or any choice of an account
+// with a ceiling (max_used), reaches that step, or a most_left_per_hour
+// group ranks the member. shuffle is the groups' random source; nil means
+// rand.Shuffle.
 func Pick(cfg *Config, profile string, now time.Time, env Env, shuffle Shuffle) Result {
 	choices, ok := cfg.Profiles[profile]
 	if !ok {
@@ -114,7 +116,14 @@ func (p *picker) group(members []Choice, algorithm string) (int, bool) {
 		}
 		return ok
 	}
-	i, ok := Algorithms[algorithm].Pick(alive, usable, p.shuffle)
+	windows := func(i int) []adapter.Window {
+		st := p.usage(alive[i].Account)
+		if st.Reading == nil {
+			return nil
+		}
+		return OrderWindows(ApplyResets(*st.Reading, p.now).Windows, alive[i].Model)
+	}
+	i, ok := Algorithms[algorithm].Pick(Members{Choices: alive, Now: p.now, Usable: usable, Windows: windows, Shuffle: p.shuffle})
 	for j, why := range whys {
 		if why != "" {
 			p.res.Skipped = append(p.res.Skipped, Skip{Account: members[j].Account, Model: members[j].Model, Why: why})
@@ -163,9 +172,12 @@ func (p *picker) local(c Choice) (why string, usable bool) {
 }
 
 // usageAllows applies the cap steps (spec §7 steps 3–7), reading the
-// account's usage only when c is capped.
+// account's usage only when c is capped or its account has a ceiling
+// (max_used). Every window is judged against the choice's cap first, so a
+// cap that blocks is the reason given even when the ceiling blocks too.
 func (p *picker) usageAllows(c Choice) (why string, usable bool) {
-	if !c.Capped {
+	ceiling, hasCeiling := p.cfg.MaxUsed[c.Account]
+	if !c.Capped && !hasCeiling {
 		return "", true
 	}
 	st := p.usage(c.Account)
@@ -178,11 +190,21 @@ func (p *picker) usageAllows(c Choice) (why string, usable bool) {
 		p.addError(c.Account, "usage response had no windows")
 		return "usage unknown (no windows reported)", false
 	}
-	caps, warnings := EffectiveCaps(c.Account, c.Cap, ordered, p.cfg.Settings.DefaultCap)
-	p.addWarnings(warnings)
-	for i, w := range ordered {
-		if why, blocked := p.windowBlocks(c.Account, w, caps[i]); blocked {
-			return why, false
+	if c.Capped {
+		caps, warnings := EffectiveCaps(c.Account, c.Cap, ordered, p.cfg.Settings.DefaultCap)
+		p.addWarnings(warnings)
+		for i, w := range ordered {
+			if why, blocked := p.windowBlocks(c.Account, w, caps[i]); blocked {
+				return why, false
+			}
+		}
+	}
+	if hasCeiling {
+		for _, w := range ordered {
+			if w.UsedPct >= ceiling {
+				return fmt.Sprintf("%s window %s%% >= max_used %s", FormatLength(w.Length),
+					formatPct(w.UsedPct), formatPct(ceiling)), false
+			}
 		}
 	}
 	return "", true

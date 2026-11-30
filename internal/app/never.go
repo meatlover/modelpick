@@ -80,8 +80,10 @@ func coveringPosition(cfg *core.Config, choices []core.Choice, runs []core.Week,
 }
 
 // identicalMemberFindings warns about a group member with the same account,
-// model and thinking as an earlier member of its group: it doubles that
-// model's chance, which is likely a slip.
+// model and thinking as an earlier member of its group, which is likely a
+// slip: under random it doubles that model's chance; under
+// most_left_per_hour the two score the same and ties go to file order, so
+// the later one is picked only when the earlier is skipped.
 func identicalMemberFindings(profile string, choices []core.Choice, add func(sev, subject, msg string)) {
 	labels := profileLabels(choices)
 	for _, pos := range profilePositions(choices) {
@@ -91,8 +93,11 @@ func identicalMemberFindings(profile string, choices []core.Choice, add func(sev
 		for k := pos.Start + 1; k < pos.End; k++ {
 			for j := pos.Start; j < k; j++ {
 				if sameModelChoice(choices[j], choices[k]) {
-					add(sevWarning, fmt.Sprintf("profile %s, choice %s", profile, labels[k]),
-						fmt.Sprintf("same as choice %s; doubles its chance in the load balancing group", labels[j]))
+					msg := fmt.Sprintf("same as choice %s; doubles its chance in the load balancing group", labels[j])
+					if pos.LoadBalance == "most_left_per_hour" {
+						msg = fmt.Sprintf("same as choice %s; picked only when %s is skipped", labels[j], labels[j])
+					}
+					add(sevWarning, fmt.Sprintf("profile %s, choice %s", profile, labels[k]), msg)
 					break
 				}
 			}
@@ -150,24 +155,51 @@ func subset(a, b core.Week) bool {
 	return true
 }
 
-// outranks reports whether j passes its caps whenever i does: j is uncapped,
-// or both are the same account and model with j's limit at least i's at every
-// position. A fixed/pace mix at any position is not compared.
+// outranks reports whether j passes its caps whenever i does: j is uncapped
+// and its account has no ceiling (max_used), or both are the same account
+// and model with j's limit at least i's at every position. With a ceiling an
+// uncapped choice is held to it at every position, and a fixed limit of j at
+// or above the ceiling is at least anything i has there, pace included (i is
+// held to the ceiling too); any other fixed/pace mix is not compared.
 func outranks(cfg *core.Config, j, i core.Choice) bool {
-	if !j.Capped {
+	ceiling, hasCeiling := cfg.MaxUsed[j.Account]
+	if !j.Capped && !hasCeiling {
 		return true
 	}
-	if !i.Capped || j.Account != i.Account || j.Model != i.Model {
+	if j.Account != i.Account || j.Model != i.Model || (!i.Capped && !hasCeiling) {
 		return false
 	}
-	n := max(len(j.Cap), len(i.Cap))
+	// One position past the longer array: the default_cap every later
+	// window, and every window of unknown length, takes.
+	n := max(len(j.Cap), len(i.Cap)) + 1
 	for p := 0; p < n; p++ {
-		a, b := capAt(j.Cap, p, cfg.Settings.DefaultCap), capAt(i.Cap, p, cfg.Settings.DefaultCap)
-		if a.Kind != b.Kind || a.N < b.N {
+		a, jLimited := limitAt(cfg, j, p)
+		b, iLimited := limitAt(cfg, i, p)
+		if !jLimited || !iLimited {
+			// The guards above leave both limited; were they reordered, no
+			// limit still beats any limit and loses to none.
+			return !jLimited
+		}
+		atCeiling := hasCeiling && a.Kind == core.CapFixed && a.N >= ceiling
+		if !atCeiling && (a.Kind != b.Kind || a.N < b.N) {
 			return false
 		}
 	}
 	return true
+}
+
+// limitAt is what position p of c is held to: its cap element ("default"
+// and absent positions read as the default cap), or, for an uncapped choice
+// of an account with a ceiling, the ceiling. limited is false for an
+// uncapped choice of an account without one: it has no limit at all.
+// Lowering a fixed element to the ceiling would change no comparison in
+// outranks, so it is not done.
+func limitAt(cfg *core.Config, c core.Choice, p int) (e core.CapElem, limited bool) {
+	if !c.Capped {
+		ceiling, ok := cfg.MaxUsed[c.Account]
+		return core.CapElem{Kind: core.CapFixed, N: ceiling}, ok
+	}
+	return capAt(c.Cap, p, cfg.Settings.DefaultCap), true
 }
 
 // capAt is position p of a cap array with "default" and absent positions

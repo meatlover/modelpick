@@ -91,10 +91,10 @@ func opProfileRemove(doc *core.Doc, a opArgs, _ OpEnv) error {
 	return nil
 }
 
-// opChoiceAdd copies the last choice's account. Nothing after a position
-// that always wins can be picked, so the new plain choice goes before a
-// trailing uncapped choice or a trailing group with an uncapped member,
-// else last. With a.Group it adds a member to that group instead.
+// opChoiceAdd copies the last choice's account. Nothing a position always
+// wins against can be picked after it, so the new plain choice goes before a
+// trailing position that always wins against it (see alwaysWins), else
+// last. With a.Group it adds a member to that group instead.
 func opChoiceAdd(doc *core.Doc, a opArgs, env OpEnv) error {
 	cs, ok := doc.Profiles[a.Profile]
 	if !ok {
@@ -113,7 +113,7 @@ func opChoiceAdd(doc *core.Doc, a opArgs, env OpEnv) error {
 	}
 	at := len(cs)
 	ps := positionsOf(cs)
-	if trailing := ps[len(ps)-1]; alwaysWins(cs[trailing.Start:trailing.End]) {
+	if trailing := ps[len(ps)-1]; alwaysWins(doc, cs[trailing.Start:trailing.End], c) {
 		at = trailing.Start
 	}
 	out := append(append(append([]core.DocChoice{}, cs[:at]...), c), cs[at:]...)
@@ -122,10 +122,19 @@ func opChoiceAdd(doc *core.Doc, a opArgs, env OpEnv) error {
 }
 
 // alwaysWins reports whether a position (its choices) has an uncapped
-// choice, so that no later position is ever picked.
-func alwaysWins(position []core.DocChoice) bool {
-	for _, c := range position {
-		if !c.Capped {
+// member that passes whenever c would, so that c is never picked after it:
+// one of an account without max_used, or one of c's account and model when
+// that account has max_used. Such a member is held to the ceiling, which
+// every choice of its account and model is held to as well (doctor's
+// outranks); a choice of another model or account can still be picked
+// after it, so c goes last and both stay reachable.
+func alwaysWins(doc *core.Doc, position []core.DocChoice, c core.DocChoice) bool {
+	for _, m := range position {
+		if m.Capped {
+			continue
+		}
+		if a, ok := doc.Accounts[m.Account]; !ok || a.MaxUsed == nil ||
+			(m.Account == c.Account && m.Model == c.Model) {
 			return true
 		}
 	}

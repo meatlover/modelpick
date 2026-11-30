@@ -266,3 +266,52 @@ func TestEditorWritesGroups(t *testing.T) {
 		t.Fatalf("a one-member group was written:\n%s", text)
 	}
 }
+
+// mgrp is a most_left_per_hour group of the given member objects (grp's
+// shape, so also a group's expect).
+func mgrp(members ...string) string {
+	return strings.Replace(grp(members...), `"random"`, `"most_left_per_hour"`, 1)
+}
+
+// algorithm is group.algorithm on coder for the group holding flat index
+// index, seen as expect; value is the raw JSON sent.
+func algorithm(index int, expect, value string) string {
+	return `{"profile":"coder","index":` + itoa(index) + `,"expect":` + expect + `,"value":` + value + `}`
+}
+
+const lph = `"most_left_per_hour"`
+
+var groupAlgorithmCases = []opCase{
+	{name: "random to most_left_per_hour", doc: base.prof("coder", grp(c0, c1), c2), op: "group.algorithm",
+		args: algorithm(1, grp(e0, e1), lph), want: base.prof("coder", mgrp(c0, c1), c2)},
+	{name: "back to random", doc: base.prof("coder", mgrp(c0, c1), c2), op: "group.algorithm",
+		args: algorithm(0, mgrp(e0, e1), `"random"`), want: base.prof("coder", grp(c0, c1), c2)},
+	{name: "only the addressed group", doc: base.prof("coder", grp(c0, c1), grp(c2, c3)), op: "group.algorithm",
+		args: algorithm(3, grp(e2, e3), lph), want: base.prof("coder", grp(c0, c1), mgrp(c2, c3))},
+	{name: "follows the one identical group", doc: base.prof("coder", c2, grp(c0, c1)), op: "group.algorithm",
+		args: algorithm(0, grp(e0, e1), lph), want: base.prof("coder", c2, mgrp(c0, c1))},
+	{name: "unknown algorithm", doc: base.prof("coder", grp(c0, c1), c2), op: "group.algorithm",
+		args: algorithm(0, grp(e0, e1), `"weighted"`), refused: `Unknown load balancing algorithm "weighted"`},
+	{name: "value not a name", doc: base.prof("coder", grp(c0, c1), c2), op: "group.algorithm",
+		args: algorithm(0, grp(e0, e1), `5`), refused: "Bad arguments for group.algorithm"},
+	{name: "stale members", doc: base.prof("coder", grp(c0, c1), c2), op: "group.algorithm",
+		args: algorithm(0, grp(e0, e2), lph), refused: "Load balancing group 1 of coder was changed outside the UI"},
+	// Another tab switched the group since the page drew it: the page's
+	// expect names the old algorithm, so its switch is refused too.
+	{name: "stale algorithm", doc: base.prof("coder", mgrp(c0, c1), c2), op: "group.algorithm",
+		args: algorithm(0, grp(e0, e1), `"random"`), refused: "Load balancing group 1 of coder was changed outside the UI"},
+	{name: "a plain choice is no group", doc: base.prof("coder", grp(c0, c1), c2), op: "group.algorithm",
+		args: algorithm(2, grp(e2, e3), lph), refused: "Load balancing group 2 of coder was changed outside the UI"},
+	{name: "out of range", doc: base.prof("coder", grp(c0, c1), c2), op: "group.algorithm",
+		args: algorithm(5, grp(e0, e2), lph), refused: "Profile coder has no choice 6"},
+	// The ops that change a group keep its algorithm.
+	{name: "add member keeps most_left_per_hour", doc: base.prof("coder", mgrp(c1, c0), c2), op: "choice.add",
+		args: addMember(0, mgrp(e1, e0)),
+		want: base.prof("coder", mgrp(c1, c0, `{"account":"claude-two","model":"claude-haiku-5","thinking":null,"cap":[]}`), c2)},
+	{name: "group.move keeps most_left_per_hour", doc: base.prof("coder", c3, mgrp(c0, c1), c2), op: "group.move",
+		args: groupMove(1, 0, mgrp(e0, e1)), want: base.prof("coder", mgrp(c0, c1), c3, c2)},
+	{name: "joining takes the group's algorithm", doc: base.prof("coder", mgrp(c0, c1), c2), op: "choice.move",
+		args: gjoin(2, 2, e2, 1, mgrp(e0, e1)), want: base.prof("coder", mgrp(c0, c1, c2))},
+}
+
+func TestOpGroupAlgorithm(t *testing.T) { runOps(t, groupAlgorithmCases) }

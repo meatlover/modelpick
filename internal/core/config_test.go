@@ -334,7 +334,7 @@ func TestValidateGroupErrors(t *testing.T) {
 		return `{"load_balance":"random","choices":[` + strings.Join(members, ",") + `]}`
 	}
 	cases := []struct{ name, doc, field, msg string }{
-		{"unknown algorithm", groupConfig(`"load_balance":"weighted"`), "profiles.tester[0].load_balance", `unknown algorithm "weighted" (known: random)`},
+		{"unknown algorithm", groupConfig(`"load_balance":"weighted"`), "profiles.tester[0].load_balance", `unknown algorithm "weighted" (known: most_left_per_hour, random)`},
 		{"load_balance missing", groupProfile(`{"choices":[` + memberA + `,` + memberB + `]}`), "profiles.tester[0].load_balance", "required"},
 		{"member unknown account", groupProfile(group(memberA, `{"account":"zz","model":"m","thinking":null}`)), "profiles.tester[0].choices[1].account", `unknown account "zz"`},
 		{"member unknown schedule", groupProfile(memberA + `,` + group(memberA, `{"account":"b","model":"m","thinking":null,"skip_during":["nope"]}`)), "profiles.tester[1].choices[1].skip_during", `unknown schedule "nope"`},
@@ -360,6 +360,13 @@ func TestValidateGroupErrors(t *testing.T) {
 	}
 	if want := []string{"a/1/random", "b/1/random", "a/0/"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("choices = %q, want %q", got, want)
+	}
+	cfg, err = Parse([]byte(groupConfig(`"load_balance":"most_left_per_hour"`)), "c.json", "/h")
+	if err != nil {
+		t.Fatalf("most_left_per_hour was refused: %v", err)
+	}
+	if lb := cfg.Profiles["tester"][0].LoadBalance; lb != "most_left_per_hour" {
+		t.Errorf("LoadBalance = %q, want most_left_per_hour", lb)
 	}
 }
 

@@ -204,3 +204,35 @@ func TestConfigOutputGroup(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q; got\n%s\nwant it to contain\n%s", code, stderr, stdout, want)
 	}
 }
+
+// An account's max_used shows in its entry, after its locator fields, and
+// only when set.
+func TestConfigOutputMaxUsed(t *testing.T) {
+	d := apptest.NewDeps(t, `{"version":1,"accounts":{
+ "claude-main":{"vendor":"claude","config_dir":"~/.claude","max_used":95},
+ "claude-two":{"vendor":"claude","config_dir":"~/.claude-two"}},
+ "profiles":{"p":[{"account":"claude-main","model":"m","thinking":null}]}}`)
+	stdout, stderr, code := run(d, "config")
+	if code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, stderr)
+	}
+	var got struct {
+		Accounts map[string]json.RawMessage `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, stdout)
+	}
+	compact := func(raw json.RawMessage) string {
+		var b strings.Builder
+		for _, f := range strings.Fields(string(raw)) {
+			b.WriteString(f)
+		}
+		return b.String()
+	}
+	if a := compact(got.Accounts["claude-main"]); a != `{"vendor":"claude","config_dir":"/home/u/.claude","max_used":95}` {
+		t.Errorf("claude-main = %s", a)
+	}
+	if a := compact(got.Accounts["claude-two"]); a != `{"vendor":"claude","config_dir":"/home/u/.claude-two"}` {
+		t.Errorf("claude-two = %s", a)
+	}
+}

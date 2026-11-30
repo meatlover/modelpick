@@ -38,6 +38,10 @@ func wireAccounts(doc *core.Doc, sources map[string]string) []web.Account {
 	for _, n := range sortedNames(doc.Accounts) {
 		a := doc.Accounts[n]
 		w := web.Account{Name: n, Vendor: a.Vendor, Fields: map[string]any{}, Source: sources[n]}
+		if a.MaxUsed != nil {
+			m := *a.MaxUsed // a copy: the wire never aliases the Doc
+			w.MaxUsed = &m
+		}
 		switch a.Vendor {
 		case "claude":
 			w.Fields["config_dir"], w.Location = a.ConfigDir, a.ConfigDir

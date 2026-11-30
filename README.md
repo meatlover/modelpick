@@ -86,7 +86,8 @@ and a first config are in [getting started](docs/getting-started.md).
   [expired logins](docs/concepts.md#expired-logins).
 - **Each pick stands alone.** A pick keeps no state from earlier picks. A
   [load balancing group](docs/concepts.md#load-balancing-groups) picks a
-  usable member at random; weighting by usage was considered and dropped.
+  usable member at random, or the one with the most quota left per hour
+  until its longest window resets, from that pick's usage readings alone.
 - **No switching a running tool's login.** A launcher gives each process its
   own account through the environment instead; see
   [building a launcher](docs/reference.md#building-a-launcher).

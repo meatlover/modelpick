@@ -1314,6 +1314,19 @@ body[data-readonly="1"] main :is([draggable="true"], [tabindex]):not(:has(button
   margin-left: auto;
 }
 
+/* The algorithm menu sits in the header's line of text: a compact select. */
+.p-group-how {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.p-group-how select {
+  min-height: 28px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+
 .p-members {
   list-style: none;
   margin: 0;
@@ -1721,6 +1734,17 @@ body[data-readonly="1"] main :is([draggable="true"], [tabindex]):not(:has(button
 
 .cap-addcaps {
   border-radius: 8px;
+}
+
+/* caps.js's note that the choice's account has a usage ceiling
+   (max_used), after the boxes or "No cap": quiet text, level with the
+   boxes like "Remove all caps". */
+.cap-ceiling {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  font-size: 13px;
+  color: var(--text-3);
 }
 
 /* caps.js's "Remove all caps", after a card's boxes: a text link with no
@@ -2169,7 +2193,7 @@ body[data-readonly="1"] main :is([draggable="true"], [tabindex]):not(:has(button
 .a-head,
 .a-row {
   display: grid;
-  grid-template-columns: 160px 130px minmax(0, 1fr) 110px;
+  grid-template-columns: 160px 130px minmax(0, 1fr) 88px 110px;
   gap: 16px;
   padding: 12px 20px;
   align-items: center;
@@ -2239,6 +2263,32 @@ body[data-readonly="1"] main :is([draggable="true"], [tabindex]):not(:has(button
   color: var(--danger-text);
 }
 
+/* Max used: the account's usage ceiling, as small as the Global default
+   cap box; empty, its placeholder says "none". The label is the column
+   head, and on a narrow screen (no head) the text before the box. */
+.a-max-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.a-max {
+  width: 72px;
+  min-height: 36px;
+  font-weight: 600;
+}
+
+.a-max::placeholder {
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.a-max-label {
+  display: none;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 .a-act {
   display: flex;
   justify-content: flex-end;
@@ -2268,5 +2318,13 @@ body[data-readonly="1"] main :is([draggable="true"], [tabindex]):not(:has(button
 
   .a-act {
     grid-column: 2;
+  }
+
+  .a-max-cell {
+    grid-column: 1;
+  }
+
+  .a-max-label {
+    display: inline;
   }
 }

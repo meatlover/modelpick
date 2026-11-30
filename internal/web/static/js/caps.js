@@ -7,6 +7,7 @@
 // field=cap; a refusal reverts.
 import { h, clear, svg, trashIcon } from "./dom.js";
 import { store } from "./api.js";
+import { maxText } from "./maxused.js";
 
 // Drawn bar width, px: the editor is as wide as "Cap at time elapsed + 50%"
 // and no more (owner, 2026-10-24), and the bar fills it. app.css's .cap-bar
@@ -671,12 +672,23 @@ function noCaps(ctx) {
     }) }, "Remove all caps");
 }
 
+// ceilingNote says the choice's account has a usage ceiling (max_used),
+// which holds the choice on top of its caps, or with none; null when the
+// account has none.
+function ceilingNote(c) {
+  const accounts = store.state ? store.state.accounts || [] : [];
+  const a = accounts.find((x) => x.name === c.account);
+  if (!a || a.max_used === null || a.max_used === undefined) return null;
+  return h("span", { class: "cap-ceiling" }, `Account max used ${maxText(a.max_used)}`);
+}
+
 function fill(container, ctx) {
   clear(container);
   const c = ctx.choice;
+  const note = ceilingNote(c);
   container.classList.toggle("is-uncapped", c.cap === null);
   if (c.cap === null) {
-    container.append(h("span", { class: "cap-none" }, "No cap"), addCaps(ctx));
+    container.append(h("span", { class: "cap-none" }, "No cap"), ...(note ? [note] : []), addCaps(ctx));
     return;
   }
   const key = cardKey(ctx);
@@ -686,6 +698,7 @@ function fill(container, ctx) {
   list.forEach((pos, p) => container.append(isOpen(key, p)
     ? h("div", { class: "cap-anchor" }, ghost(ctx, p, pos), frame(ctx, p, pos))
     : box(ctx, p, pos)));
+  if (note) container.append(note);
   container.append(noCaps(ctx));
 }
 

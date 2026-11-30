@@ -63,19 +63,23 @@ test fake, is exempt too (the map's comment says what would remove that).
      `allow_during` list none of whose schedules matches;
    - `env.Credential` (local, no network) missing or unreadable skips it and
      records an error;
-   - no `cap`: picked;
+   - no `cap` and no `max_used` on the account (`Config.MaxUsed`): picked;
    - otherwise `env.Usage` gives a reading (or none); none skips it;
    - `core.ApplyResets` zeroes windows whose reset time has passed and
      rolls their reset forward by whole lengths,
      `core.OrderWindows` orders the windows that apply to the model, and
-     `core.EffectiveCaps` gives one cap per window; any window at or over its
-     cap (fixed, or the pace line from `core.PaceAllowed`) skips it;
+     for a capped choice `core.EffectiveCaps` gives one cap per window; any
+     window at or over its cap (fixed, or the pace line from
+     `core.PaceAllowed`) skips it;
+   - any window at or over the account's `max_used` skips it;
    - else picked.
 
    At a load balancing group, the schedule and credential steps run on every
-   member in file order, then the group's algorithm (`core.Algorithms`; only
-   `random`) tries the survivors with the cap steps in shuffled order. Skipped
-   members are recorded in file order.
+   member in file order, then the group's algorithm (`core.Algorithms`) is
+   given the survivors as `core.Members`: `random` tries them with the cap
+   steps in shuffled order; `most_left_per_hour` applies the cap steps to
+   every survivor and picks the top `core.LeftPerHour` score. Skipped members
+   are recorded in file order.
 4. The first picked choice becomes the `core.Result`: `ok` or, if any error was
    recorded on the way, `ok_with_errors`. No pick is `failed`.
    `Result.JSON()` writes the fields in a fixed order; `Result.ExitCode()` maps
@@ -83,7 +87,9 @@ test fake, is exempt too (the map's comment says what would remove that).
 
 `core.Env` is the only way core learns about the world. The real one,
 `app.Env`, memoises credentials and usage per account, so each account is read
-at most once per pick, and only when a capped choice reaches it.
+at most once per pick, and only when a capped choice, or any choice of an
+account with `max_used`, reaches it, or a `most_left_per_hour` group ranks
+it.
 
 ## Usage store
 

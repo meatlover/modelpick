@@ -531,7 +531,7 @@ test("a group shows its frame, header and member numbers", async ({ page }) => {
   await grouped(page);
   const frame = card(page, 2);
   await expect(frame).toContainText("2 · Load balancing 2 models");
-  await expect(frame).toContainText("· algorithm: random");
+  await expect(frame.getByLabel("Algorithm of choice 2")).toHaveValue("random");
   await expect(frame.getByRole("button", { name: "Stop load balancing" })).toBeVisible();
   await expect(frame.getByRole("button", { name: "+ Add Model" })).toBeVisible();
   for (const [n, account] of [["2a", "go-1"], ["2b", "go-2"]]) {
@@ -545,6 +545,21 @@ test("a group shows its frame, header and member numbers", async ({ page }) => {
   await expect(card(page, 3).getByLabel("Account")).toHaveValue("codex-main");
   await expect(card(page, 4).getByLabel("Model")).toHaveValue("claude-sonnet-5-5");
   await expect(card(page, 5)).toHaveCount(0);
+});
+
+// The header's algorithm menu lists the algorithms; choosing one switches
+// the whole group, in the file and after a reload.
+test("a group's algorithm menu switches its algorithm", async ({ page }) => {
+  await grouped(page);
+  const menu = card(page, 2).getByLabel("Algorithm of choice 2");
+  await expect(menu).toHaveValue("random");
+  await expect(menu.locator("option")).toHaveText(["most_left_per_hour", "random"]);
+  await act(page, () => menu.selectOption("most_left_per_hour"));
+  await expectConfig(server.configPath, shapeOf,
+    ["claude-main", "most_left_per_hour[go-1 go-2]", "codex-main", "claude-main"], "the group's algorithm");
+  await expect(menu).toHaveValue("most_left_per_hour");
+  await page.reload();
+  await expect(card(page, 2).getByLabel("Algorithm of choice 2")).toHaveValue("most_left_per_hour");
 });
 
 test("a member's fields edit that member", async ({ page }) => {
@@ -987,9 +1002,11 @@ test("Load balance: Remove, Stop, + Add Model, fields and moves are inert while 
     const box = await page.locator(`[data-key="${key}"]`).boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   }
-  const account = page.locator('[data-key="c0-account"]');
-  await account.focus();
-  await expect(account).not.toBeFocused();
+  for (const key of ["c0-account", "group-1-algorithm"]) {
+    const control = page.locator(`[data-key="${key}"]`);
+    await control.focus();
+    await expect(control, key).not.toBeFocused();
+  }
   await expect(page.locator(".p-handle")).toHaveCount(0);
   // Neither a card nor a frame can take focus, so no ⌘/Ctrl+arrow reaches
   // them; a drag from where each handle sits outside selection mode (card

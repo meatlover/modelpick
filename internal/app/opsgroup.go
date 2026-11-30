@@ -7,9 +7,9 @@ import (
 	"github.com/meatlover/modelpick/internal/core"
 )
 
-// newGroupAlgorithm is the algorithm group.create gives a new group. It is
-// the only entry of core.Algorithms today; the ui will offer the others
-// once a second one exists (load balancing spec §8).
+// newGroupAlgorithm is the algorithm group.create gives a new group. New
+// groups start random whatever else core.Algorithms holds (most_left_per_hour
+// spec); the file can name another.
 const newGroupAlgorithm = "random"
 
 func positionsOf(cs []core.DocChoice) []core.Position {
@@ -147,6 +147,29 @@ func opGroupDissolve(doc *core.Doc, a opArgs, _ OpEnv) error {
 	out := append([]core.DocChoice{}, cs...)
 	for i := p.Start; i < p.End; i++ {
 		out[i].Group, out[i].LoadBalance = 0, ""
+	}
+	doc.Profiles[a.Profile] = normalizeGroups(out)
+	return nil
+}
+
+// opGroupAlgorithm sets the algorithm of the group a.Index names (any
+// member's index, a.Expect the group as the page saw it) to a.Value, a name
+// in core.Algorithms.
+func opGroupAlgorithm(doc *core.Doc, a opArgs, _ OpEnv) error {
+	cs, p, err := findGroup(doc, a.Profile, a.Index, a.Expect)
+	if err != nil {
+		return err
+	}
+	var name string
+	if json.Unmarshal(a.Value, &name) != nil {
+		return refuse("Bad arguments for group.algorithm")
+	}
+	if _, ok := core.Algorithms[name]; !ok {
+		return refuse("Unknown load balancing algorithm %q", name)
+	}
+	out := append([]core.DocChoice{}, cs...)
+	for i := p.Start; i < p.End; i++ {
+		out[i].LoadBalance = name
 	}
 	doc.Profiles[a.Profile] = normalizeGroups(out)
 	return nil

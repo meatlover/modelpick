@@ -17,6 +17,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/meatlover/modelpick/internal/adapter"
 	"github.com/meatlover/modelpick/internal/app"
 	"github.com/meatlover/modelpick/internal/core"
 	"github.com/meatlover/modelpick/internal/web"
@@ -336,6 +337,10 @@ func (l *Live) row(cfg *core.Config, env *app.Env, name string) web.UsageRow {
 		st.Err = err
 	case app.LastAttemptFailed(saved):
 		st.Err = errors.New(saved.LastError)
+		rateLimited := &adapter.HTTPError{Status: 429}
+		if st.RetryUntil.IsZero() && saved.LastError == rateLimited.Error() {
+			st.Err = rateLimited
+		}
 	}
 	return usageRow(name, acct.Vendor, st, now)
 }

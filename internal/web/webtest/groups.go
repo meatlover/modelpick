@@ -33,7 +33,7 @@ type groupCase struct {
 
 func groupCases() []groupCase {
 	return slices.Concat(groupCreateCases(), groupEditCases(), groupMoveCases(), groupStaleCases(),
-		memberOfCases(), memberSetCases())
+		memberOfCases(), memberSetCases(), groupAlgorithmCases())
 }
 
 func groupCreateCases() []groupCase {
@@ -61,10 +61,20 @@ func groupEditCases() []groupCase {
 	return []groupCase{
 		{name: "plain add after a capped group", start: "10 [20 30]", op: plainAdd, want: "10 [20 30] _"},
 		// A trailing position that always wins (an uncapped plain choice, or
-		// a group with an uncapped member) stays last.
+		// a group with an uncapped member, on an account without max_used)
+		// stays last.
 		{name: "plain add before an uncapped plain", start: "10 u", op: plainAdd, want: "10 _ u"},
 		{name: "plain add before a group with an uncapped member", start: "10 [u 20]", op: plainAdd, want: "10 _ [u 20]"},
 		{name: "plain add after an uncapped choice that is not last", start: "u [10 20]", op: plainAdd, want: "u [10 20] _"},
+		// An uncapped choice of an account with max_used is held to the
+		// ceiling: it always wins only against its own account and model
+		// (the new choice is the account's first model).
+		{name: "plain add before an uncapped plain under a ceiling, same model", start: "10 u",
+			prep: []step{ceiling("u", 95)}, op: plainAdd, want: "10 _ u"},
+		{name: "plain add after an uncapped plain under a ceiling, another model", start: "10 u",
+			prep: []step{ceiling("u", 95), otherModel("u")}, op: plainAdd, want: "10 u _"},
+		{name: "plain add after a group whose uncapped member is under a ceiling", start: "10 [u 20]",
+			prep: []step{ceiling("u", 95), otherModel("u")}, op: plainAdd, want: "10 [u 20] _"},
 		{name: "member add", start: "10 [20 30] 40", op: memberAdd("20"), want: "10 [20 30 _] 40"},
 		{name: "member add without group_expect", start: "10 [20 30] 40", op: without(memberAdd("20"), "group_expect"),
 			refused: "Bad arguments for choice.add"},
@@ -194,6 +204,36 @@ func memberSetCases() []groupCase {
 			refused: at + "unknown account wt-nope"},
 		{name: "set schedules not a list", start: "10 [20 30]", op: setField("20", "skip_during", "x"),
 			refused: at + "schedules must be a list"},
+	}
+}
+
+// groupAlgorithmCases: group.algorithm switches every member of one group,
+// with group.dissolve's stale-edit refusals (the algorithm is part of the
+// group the page saw), and the ops that change a group keep its algorithm.
+func groupAlgorithmCases() []groupCase {
+	const lph = "most_left_per_hour"
+	return []groupCase{
+		{name: "algorithm", start: "10 [20 30] 40", op: algorithm("30", lph), want: "10 most_left_per_hour[20 30] 40"},
+		{name: "algorithm back to random", start: "most_left_per_hour[10 20] 30", op: algorithm("10", "random"),
+			want: "[10 20] 30"},
+		{name: "algorithm of one group of two", start: "[10 20] [30 40]", op: algorithm("40", lph),
+			want: "[10 20] most_left_per_hour[30 40]"},
+		{name: "algorithm unknown", start: "[10 20]", op: algorithm("10", "weighted"),
+			refused: `Unknown load balancing algorithm "weighted"`},
+		{name: "algorithm not a name", start: "[10 20]", op: withArg(algorithm("10", lph), "value", 5),
+			refused: "Bad arguments for group.algorithm"},
+		{name: "algorithm stale", start: "10 [20 30] 40", prep: []step{setCap("30", 31)},
+			op:      withArg(algorithm("31", lph), "expect", staleGroup("31", 30)),
+			refused: "Load balancing group 2 of wt-g was changed outside the UI"},
+		{name: "algorithm switched by another tab", start: "most_left_per_hour[10 20]",
+			op:      withArg(algorithm("10", "random"), "expect", seenAsGroup("10", "20")),
+			refused: "Load balancing group 1 of wt-g was changed outside the UI"},
+		{name: "member add keeps the algorithm", start: "most_left_per_hour[10 20] 30", op: memberAdd("10"),
+			want: "most_left_per_hour[10 20 _] 30"},
+		{name: "group move keeps the algorithm", start: "10 most_left_per_hour[20 30]", op: groupMove("20", 0),
+			want: "most_left_per_hour[20 30] 10"},
+		{name: "joining takes the algorithm", start: "most_left_per_hour[10 20] 30", op: move("30", 2, "10"),
+			want: "most_left_per_hour[10 20 30]"},
 	}
 }
 
@@ -327,7 +367,8 @@ func stateAlgorithms(t *testing.T, h Harness) {
 }
 
 // build makes profile gp as start writes it: each tag is a choice whose
-// cap is [tag] ("u": uncapped), on the first account; brackets are groups.
+// cap is [tag] ("u": uncapped), on the first account; brackets are groups,
+// random unless an algorithm name comes before the bracket.
 func build(t *testing.T, b web.Backend, start string) {
 	t.Helper()
 	tags, runs := parseShape(start)
@@ -346,38 +387,51 @@ func build(t *testing.T, b web.Backend, start string) {
 			"field": "cap", "value": value})
 	}
 	for _, r := range runs {
-		o := create(r...)(t, b.State())
+		o := create(r.tags...)(t, b.State())
 		mustApply(t, b, o.op, o.args)
+		if r.lb != "" {
+			o = algorithm(r.tags[0], r.lb)(t, b.State())
+			mustApply(t, b, o.op, o.args)
+		}
 	}
 	if got := shape(t, b.State()); got != start {
 		t.Fatalf("built %s, want %s", got, start)
 	}
 }
 
-// parseShape reads "10 [20 30] 40": the tags in order and each group's.
-func parseShape(s string) (tags []string, runs [][]string) {
-	var run []string
+// run is one group of a shape: its tags, and its algorithm when it is not
+// random.
+type run struct {
+	lb   string
+	tags []string
+}
+
+// parseShape reads "10 [20 30] most_left_per_hour[40 50]": the tags in
+// order and each group's.
+func parseShape(s string) (tags []string, runs []run) {
+	var r run
 	in := false
 	for _, f := range strings.Fields(s) {
-		tag := strings.Trim(f, "[]")
-		tags = append(tags, tag)
-		if strings.HasPrefix(f, "[") {
-			in, run = true, nil
+		if lb, rest, ok := strings.Cut(f, "["); ok {
+			in, r, f = true, run{lb: lb}, rest
 		}
+		tag := strings.TrimSuffix(f, "]")
+		tags = append(tags, tag)
 		if in {
-			run = append(run, tag)
+			r.tags = append(r.tags, tag)
 		}
 		if strings.HasSuffix(f, "]") {
 			in = false
-			runs = append(runs, run)
+			runs = append(runs, r)
 		}
 	}
 	return tags, runs
 }
 
-// shape writes profile gp as its tags with each group in brackets, and
-// fails t when the groups are not canonical: ids 1, 2, … in order, two or
-// more members, load_balance on every member and on no plain choice.
+// shape writes profile gp as its tags with each group in brackets, after
+// its algorithm unless that is random, and fails t when the groups are not
+// canonical: ids 1, 2, … in order, two or more members, the group's
+// load_balance on every member and on no plain choice.
 func shape(t *testing.T, s web.State) string {
 	t.Helper()
 	cs := profileChoices(t, s, gp)
@@ -391,17 +445,24 @@ func shape(t *testing.T, s web.State) string {
 			parts, i = append(parts, tag(cs[i])), i+1
 			continue
 		}
+		lb := ""
+		if cs[i].LoadBalance != nil {
+			lb = *cs[i].LoadBalance
+		}
 		j := i
 		for j < len(cs) && cs[j].Group == cs[i].Group {
-			if cs[j].LoadBalance == nil || *cs[j].LoadBalance != "random" {
-				t.Errorf("member %d: load_balance %v, want random", j+1, cs[j].LoadBalance)
+			if cs[j].LoadBalance == nil || *cs[j].LoadBalance != lb || lb == "" {
+				t.Errorf("member %d: load_balance %v, want the group's, %q", j+1, cs[j].LoadBalance, lb)
 			}
 			j++
 		}
 		if cs[i].Group != next || j-i < 2 {
 			t.Errorf("group at choice %d: id %d with %d members, want id %d and 2 or more", i+1, cs[i].Group, j-i, next)
 		}
-		parts = append(parts, "["+strings.Join(names(cs[i:j], tag), " ")+"]")
+		if lb == "random" {
+			lb = ""
+		}
+		parts = append(parts, lb+"["+strings.Join(names(cs[i:j], tag), " ")+"]")
 		next, i = next+1, j
 	}
 	return strings.Join(parts, " ")

@@ -442,6 +442,19 @@ func TestIdenticalMembersWarn(t *testing.T) {
 	}
 }
 
+// In a most_left_per_hour group identical members score the same and ties
+// go to file order, so the later one adds no chance: it is picked only when
+// the earlier is skipped.
+func TestIdenticalMembersWarnMostLeftPerHour(t *testing.T) {
+	g := grp(codexA+`,"cap":[90]}`, claudeA+`,"cap":[90]}`, codexA+`,"cap":[90]}`)
+	got := runDoctor(t, docConfig("", strings.Replace(g, `"random"`, `"most_left_per_hour"`, 1)))
+	want := []app.Finding{{Severity: "warning", Subject: "profile p, choice 1c",
+		Message: "same as choice 1a; picked only when 1a is skipped"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
 func TestDoctorSubjectsUseLabels(t *testing.T) {
 	bad := strings.Replace(claudeA, "null", `"nope"`, 1) + `,"cap":[90]}`
 	got := runDoctor(t, docConfig("", codexA+`,"cap":[90]}`, grp(codexA+`,"cap":[90]}`, bad), codexA+`,"cap":[70]}`))
@@ -512,13 +525,10 @@ func TestDoctorLoginExpiry(t *testing.T) {
 		expires  time.Time
 		want     []app.Finding
 	}{
-		{"3 days left, 7 day window", `"default_cap":95`, apptest.Now.Add(3 * days), []app.Finding{{
-			Severity: "warning", Subject: "claude-main",
-			Message: "login expires 2026-10-25 12:00Z; log in again in Claude Code with this account before then"}}},
-		{"8 days left, 7 day window", `"default_cap":95`, apptest.Now.Add(8 * days), nil},
-		{"exactly at the window", `"default_cap":95`, apptest.Now.Add(7 * days), []app.Finding{{
-			Severity: "warning", Subject: "claude-main",
-			Message: "login expires 2026-10-29 12:00Z; log in again in Claude Code with this account before then"}}},
+		{"1 hour left, default 7 day window", `"default_cap":95`, apptest.Now.Add(time.Hour), nil},
+		{"1 day left, default 7 day window", `"default_cap":95`, apptest.Now.Add(days), nil},
+		{"6 days left, default 7 day window", `"default_cap":95`, apptest.Now.Add(6 * days), nil},
+		{"8 days left, default 7 day window", `"default_cap":95`, apptest.Now.Add(8 * days), nil},
 		{"expired", `"default_cap":95`, apptest.Now.Add(-time.Hour), []app.Finding{{
 			Severity: "error", Subject: "claude-main",
 			Message: "login expired 2026-10-22 11:00Z; renewal fails until you log in again in Claude Code with this account"}}},
@@ -527,7 +537,7 @@ func TestDoctorLoginExpiry(t *testing.T) {
 			Message: "login expired 2026-10-22 12:00Z; renewal fails until you log in again in Claude Code with this account"}}},
 		{"off: expired", `"default_cap":95,"login_expiry_warning_days":0`, apptest.Now.Add(-time.Hour), nil},
 		{"off: soon", `"default_cap":95,"login_expiry_warning_days":0`, apptest.Now.Add(days), nil},
-		{"window of 2 days, 3 left", `"default_cap":95,"login_expiry_warning_days":2`, apptest.Now.Add(3 * days), nil},
+		{"positive window does not warn soon", `"default_cap":95,"login_expiry_warning_days":2`, apptest.Now.Add(3 * days), nil},
 		{"unknown expiry", `"default_cap":95`, time.Time{}, nil},
 	}
 	for _, c := range cases {
@@ -539,12 +549,12 @@ func TestDoctorLoginExpiry(t *testing.T) {
 	}
 }
 
-// The message is the same however long before the expiry doctor runs: the UI
-// compares findings by subject and message.
+// The expired message is the same however long after the expiry doctor runs:
+// the UI compares findings by subject and message.
 func TestDoctorLoginExpiryMessageIsClockFree(t *testing.T) {
-	exp := apptest.Now.Add(5 * 24 * time.Hour)
+	exp := apptest.Now.Add(-24 * time.Hour)
 	a := loginExpiryFindings(t, `"default_cap":95`, exp)
-	d := apptest.Now.Add(24 * time.Hour) // a day later: 4 days left
+	d := apptest.Now.Add(24 * time.Hour) // a day later: expired by two days
 	cfg := docConfig("", claudeA+`,"cap":[90]}`)
 	claude, codex := apptest.DoctorFakes()
 	claude.LoginExpires["claude-main"] = exp
@@ -560,8 +570,8 @@ func TestDoctorLoginExpiryMessageIsClockFree(t *testing.T) {
 	}
 }
 
-// A login that is about to expire or has expired is machine state: it never
-// stops a config edit, and the cached expiry is read once per Check.
+// An expired login is machine state: it never stops a config edit, and the
+// cached expiry is read once per Check.
 func TestDoctorLoginExpiryCachedAndForgotten(t *testing.T) {
 	claude, codex := apptest.DoctorFakes()
 	claude.LoginExpires["claude-main"] = apptest.Now.Add(-time.Hour)
@@ -579,5 +589,58 @@ func TestDoctorLoginExpiryCachedAndForgotten(t *testing.T) {
 	cache.ForgetChecks()
 	if got := runDoctorWith(t, cfg, claude, codex, cache); len(got) != 0 {
 		t.Errorf("after ForgetChecks the new (unknown) expiry should apply, got %+v", got)
+	}
+}
+
+// ceilingConfig is docConfig with claude-main given max_used 95.
+func ceilingConfig(choices ...string) string {
+	return strings.Replace(docConfig("", choices...), `"config_dir":"~/.claude"}`, `"config_dir":"~/.claude","max_used":95}`, 1)
+}
+
+// With a ceiling, an uncapped choice is held to max_used and a fixed cap at
+// or above it covers any cap: a pace choice under the ceiling does not
+// cover a later fixed or uncapped choice, but a choice
+// whose every position is at the ceiling covers anything of its account
+// and model; an uncapped choice no longer covers another account.
+func TestNeverPickedMaxUsed(t *testing.T) {
+	cases := []struct {
+		name    string
+		choices []string
+		want    []app.Finding
+	}{
+		{"pace then default caps", []string{claudeA + `,"cap":["pace+15"]}`, claudeA + `,"cap":[]}`}, nil},
+		{"pace then uncapped", []string{claudeA + `,"cap":["pace+15"]}`, claudeA + `}`}, nil},
+		{"default caps at the ceiling then pace", []string{claudeA + `,"cap":[]}`, claudeA + `,"cap":["pace+15"]}`},
+			[]app.Finding{never("2", "1")}},
+		{"fixed above the ceiling then pace", []string{claudeA + `,"cap":[99,97]}`, claudeA + `,"cap":["pace+50"]}`},
+			[]app.Finding{never("2", "1")}},
+		{"fixed under the ceiling then pace", []string{claudeA + `,"cap":[90]}`, claudeA + `,"cap":["pace+50"]}`}, nil},
+		{"fixed caps both above the ceiling", []string{claudeA + `,"cap":[96]}`, claudeA + `,"cap":[99]}`},
+			[]app.Finding{never("2", "1")}},
+		{"uncapped then pace", []string{claudeA + `}`, claudeA + `,"cap":["pace+15"]}`}, []app.Finding{never("2", "1")}},
+		{"uncapped then uncapped", []string{claudeA + `}`, claudeA + `}`}, []app.Finding{never("2", "1")}},
+		{"default caps then uncapped", []string{claudeA + `,"cap":[]}`, claudeA + `}`}, []app.Finding{never("2", "1")}},
+		{"capped under the ceiling then uncapped", []string{claudeA + `,"cap":[90]}`, claudeA + `}`}, nil},
+		{"uncapped then another account", []string{claudeA + `}`, codexA + `}`}, nil},
+		{"another account's uncapped still covers", []string{codexA + `}`, claudeA + `}`}, []app.Finding{never("2", "1")}},
+	}
+	for _, c := range cases {
+		got := onlyNever(runDoctor(t, ceilingConfig(c.choices...)))
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Windows past a cap array take default_cap; under the ceiling, it keeps a
+// choice from covering a later uncapped one held only to the ceiling.
+func TestNeverPickedMaxUsedDefaultTail(t *testing.T) {
+	cfg := strings.Replace(ceilingConfig(claudeA+`,"cap":[96]}`, claudeA+`}`), `"default_cap":95`, `"default_cap":90`, 1)
+	if got := onlyNever(runDoctor(t, cfg)); len(got) != 0 {
+		t.Errorf("default_cap 90 on the later windows: got %v", got)
+	}
+	cfg = strings.Replace(cfg, `"default_cap":90`, `"default_cap":97`, 1)
+	if got, want := onlyNever(runDoctor(t, cfg)), []app.Finding{never("2", "1")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("default_cap 97: got %v, want %v", got, want)
 	}
 }

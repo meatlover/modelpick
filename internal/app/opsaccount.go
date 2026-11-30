@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"math"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,39 @@ func setAccountField(acct *core.DocAccount, name string, f accountField, v any) 
 	case "key_file":
 		acct.KeyFile = s
 	}
+	return nil
+}
+
+// opAccountSet changes one field of an account that is not a locator.
+// The only one is max_used: a number 0–100 sets the account's usage
+// ceiling, null clears it.
+func opAccountSet(doc *core.Doc, a opArgs, _ OpEnv) error {
+	acct, ok := doc.Accounts[a.Name]
+	if !ok {
+		return refuse("Unknown account %s", a.Name)
+	}
+	if a.Field != "max_used" {
+		return refuse("Account %s: unknown field %s", a.Name, a.Field)
+	}
+	text := rawText(a.Value)
+	if text == "null" {
+		acct.MaxUsed = nil
+		doc.Accounts[a.Name] = acct
+		return nil
+	}
+	var v float64
+	if text == "" {
+		text = "nothing"
+	}
+	if json.Unmarshal(a.Value, &v) != nil {
+		return refuse("Account %s max used: %s is not a number", a.Name, text)
+	}
+	// The range core.Parse applies, refused here in the page's words.
+	if v < 0 || v > 100 {
+		return refuse("Account %s max used: %s is outside 0–100%%", a.Name, text)
+	}
+	acct.MaxUsed = &v
+	doc.Accounts[a.Name] = acct
 	return nil
 }
 
